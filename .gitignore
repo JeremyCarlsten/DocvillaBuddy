@@ -1,0 +1,32 @@
+# Node.js dependencies
+node_modules/
+
+# Generated icons (if using the script)
+# Uncomment these if you want to exclude the generated icons from version control
+# images/icon16.png
+# images/icon48.png
+# images/icon128.png
+
+# IDE and editor files
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Build output (if you add a build process later)
+dist/
+build/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Temporary files
+*.tmp
+*.temp 

@@ -1,0 +1,13 @@
+For a complete extension, you would need to generate the following icon files:
+
+- images/icon16.png (16x16)
+- images/icon48.png (48x48)
+- images/icon128.png (128x128)
+
+You can generate these from the provided icon.svg using the generate-icons.js script:
+
+1. Install Node.js
+2. Run: npm install sharp
+3. Run: node generate-icons.js
+
+Or you can use any image editing tool to create these PNG files directly. 
