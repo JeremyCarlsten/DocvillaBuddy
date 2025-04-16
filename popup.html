@@ -72,6 +72,21 @@
       color: #333;
       display: none;
     }
+    .options {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .option-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    label {
+      font-size: 14px;
+      color: #333;
+    }
   </style>
 </head>
 <body>
@@ -81,9 +96,12 @@
       <h1>DV Invoice Downloader</h1>
     </div>
     
-    <button id="startDownload">Start Downloading Invoices</button>
+    <div class="button-container" style="display: flex; gap: 10px;">
+      <button id="startDownload">Start Downloading Invoices</button>
+      <button id="stopDownload" style="background-color: #d32f2f; display: none;">Stop Download</button>
+    </div>
     
-    <div class="status" id="status">Ready to download invoices with balance due > $0.00</div>
+    <div class="status" id="status">Ready to download invoices with balance due</div>
     
     <div class="progress" id="progress">
       <div class="progress-bar" id="progressBar"></div>

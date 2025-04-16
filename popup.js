@@ -4,6 +4,7 @@
 
 document.addEventListener('DOMContentLoaded', () => {
   const startButton = document.getElementById('startDownload');
+  const stopButton = document.getElementById('stopDownload');
   const statusElement = document.getElementById('status');
   const progressElement = document.getElementById('progress');
   const progressBarElement = document.getElementById('progressBar');
@@ -46,7 +47,7 @@ document.addEventListener('DOMContentLoaded', () => {
           statusElement.textContent = 'No patient table found on this page';
           startButton.disabled = true;
         } else {
-          statusElement.textContent = `Ready to download invoices with balance due > $0.00 (${result.tableInfo.rowCount} rows found)`;
+          statusElement.textContent = `Ready to download invoices with balance due. (${result.tableInfo.rowCount} rows found)`;
         }
       }).catch(err => {
         console.error('[DV Invoice Downloader Popup] Error checking table:', err);
@@ -60,6 +61,7 @@ document.addEventListener('DOMContentLoaded', () => {
     
     if (result.downloadStatus === 'in_progress') {
       startButton.disabled = true;
+      stopButton.style.display = 'block';
       statusElement.textContent = `Downloading invoices: ${result.downloadCount || 0} of ${result.totalCount || 'unknown'}`;
       showProgress(result.downloadCount, result.totalCount);
     } else if (result.downloadStatus === 'completed') {
@@ -75,6 +77,7 @@ document.addEventListener('DOMContentLoaded', () => {
   startButton.addEventListener('click', async () => {
     console.log('[DV Invoice Downloader Popup] Start button clicked');
     startButton.disabled = true;
+    stopButton.style.display = 'block';
     statusElement.textContent = 'Starting download process...';
     statusElement.style.color = '#555';
     
@@ -91,7 +94,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // Send message to content script
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       try {
-        chrome.tabs.sendMessage(tabs[0].id, { action: 'startDownload' }, response => {
+        chrome.tabs.sendMessage(tabs[0].id, { 
+          action: 'startDownload',
+          downloadAsZip: true // Always use ZIP mode
+        }, response => {
           console.log('[DV Invoice Downloader Popup] Message sent to content script, response:', response);
           if (chrome.runtime.lastError) {
             console.error('[DV Invoice Downloader Popup] Error sending message:', chrome.runtime.lastError);
@@ -101,6 +107,42 @@ document.addEventListener('DOMContentLoaded', () => {
       } catch (error) {
         console.error('[DV Invoice Downloader Popup] Error sending message:', error);
         handleError(`Failed to start download: ${error.message}`);
+      }
+    });
+  });
+
+  // Stop download button click handler
+  stopButton.addEventListener('click', () => {
+    console.log('[DV Invoice Downloader Popup] Stop button clicked');
+    stopButton.disabled = true;
+    statusElement.textContent = 'Stopping download process...';
+    
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      try {
+        chrome.tabs.sendMessage(tabs[0].id, { 
+          action: 'stopDownload'
+        }, response => {
+          console.log('[DV Invoice Downloader Popup] Stop message sent to content script, response:', response);
+          if (chrome.runtime.lastError) {
+            console.error('[DV Invoice Downloader Popup] Error sending stop message:', chrome.runtime.lastError);
+          }
+          
+          // Reset the UI regardless of response
+          setTimeout(() => {
+            stopButton.style.display = 'none';
+            stopButton.disabled = false;
+            startButton.disabled = false;
+            statusElement.textContent = 'Download stopped by user.';
+            
+            // Reset storage
+            chrome.storage.local.set({
+              downloadStatus: 'idle',
+              lastError: 'Download stopped by user'
+            });
+          }, 500);
+        });
+      } catch (error) {
+        console.error('[DV Invoice Downloader Popup] Error sending stop message:', error);
       }
     });
   });
@@ -119,10 +161,12 @@ document.addEventListener('DOMContentLoaded', () => {
       if (message.completed) {
         showSummary(message.downloadCount || 0);
         startButton.disabled = false;
+        stopButton.style.display = 'none';
       }
       
       if (message.error) {
         handleError(message.error);
+        stopButton.style.display = 'none';
       }
       
       // Send a response to acknowledge receipt
@@ -146,19 +190,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function showSummary(count) {
     summaryElement.style.display = 'block';
-    summaryElement.textContent = `Successfully downloaded ${count} invoice(s).`;
+    summaryElement.textContent = `Successfully downloaded ${count} invoice(s) as a ZIP file.`;
     
     chrome.storage.local.set({
       downloadStatus: 'completed'
     });
     
-    console.log(`[DV Invoice Downloader Popup] Download completed: ${count} invoices`);
+    console.log(`[DV Invoice Downloader Popup] Download completed: ${count} invoices as ZIP`);
   }
   
   function handleError(errorMessage) {
     statusElement.textContent = `Error: ${errorMessage}`;
     statusElement.style.color = '#d32f2f';
     startButton.disabled = false;
+    stopButton.style.display = 'none';
     
     chrome.storage.local.set({
       downloadStatus: 'error',
