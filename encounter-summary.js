@@ -163,10 +163,73 @@ async function runEncounterSummary(opts) {
 
   await downloadMergedPdf(mergedBytes, filename);
 
+  // Optionally upload the same PDF back to the patient's Documents.
+  if (opts.upload) {
+    const startMDY = formatMDY(filtered[0].date);
+    const endMDY = formatMDY(filtered[filtered.length - 1].date);
+    const description =
+      (opts.description && opts.description.trim()) ||
+      `All encounters ${startMDY} - ${endMDY}`;
+
+    encUpdateStatus("Uploading to Documents...", {
+      count: batches.length,
+      total: batches.length,
+    });
+
+    try {
+      await uploadToDocuments(patientID, mergedBytes, filename, description);
+    } catch (error) {
+      // The local file was already saved, so this is a partial success, not
+      // a hard failure. Surface it clearly and stop (do not mark error red).
+      encUpdateStatus(
+        `PDF saved as ${filename}, but the upload to Documents FAILED ` +
+          `(${error.message}). Upload it manually.`,
+        { count: batches.length, total: batches.length, completed: true }
+      );
+      return;
+    }
+
+    encUpdateStatus(
+      `Done. Merged ${filtered.length} encounters into ${filename} and ` +
+        `uploaded to Documents.`,
+      { count: batches.length, total: batches.length, completed: true }
+    );
+    return;
+  }
+
   encUpdateStatus(
     `Done. Merged ${filtered.length} encounters into ${filename}`,
     { count: batches.length, total: batches.length, completed: true }
   );
+}
+
+/**
+ * Upload the merged PDF to the patient's Documents (category "Other" = 125).
+ */
+async function uploadToDocuments(patientID, bytes, filename, description) {
+  const form = new FormData();
+  form.append("category", "125");
+  form.append("description", description);
+  form.append("patientID", patientID);
+  form.append("visibleToPatient", "0");
+  form.append(
+    "uploadedFile",
+    new Blob([bytes], { type: "application/pdf" }),
+    filename
+  );
+
+  const res = await fetch(
+    "https://app.docvilla.com/Dashboard/Doctors/PatientUpdate/uploadPatientDocument",
+    {
+      method: "POST",
+      credentials: "include",
+      body: form,
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} ${res.statusText}`);
+  }
 }
 
 /**
@@ -480,6 +543,13 @@ function formatDate(d) {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+/**
+ * M/D/YYYY (no leading zeros) — matches DocVilla's document description style.
+ */
+function formatMDY(d) {
+  return `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`;
 }
 
 function sanitizeFilename(name) {

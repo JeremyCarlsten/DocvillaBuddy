@@ -20,6 +20,8 @@ document.addEventListener('DOMContentLoaded', () => {
     allTime: document.getElementById('allTime'),
     startDate: document.getElementById('startDate'),
     endDate: document.getElementById('endDate'),
+    uploadDoc: document.getElementById('uploadDoc'),
+    uploadDesc: document.getElementById('uploadDesc'),
     startEncounter: document.getElementById('startEncounter'),
     stopEncounter: document.getElementById('stopEncounter'),
     encounterStatus: document.getElementById('encounterStatus'),
@@ -171,6 +173,10 @@ document.addEventListener('DOMContentLoaded', () => {
     els.endDate.disabled = on;
   });
 
+  els.uploadDoc.addEventListener('change', () => {
+    els.uploadDesc.disabled = !els.uploadDoc.checked;
+  });
+
   els.startEncounter.addEventListener('click', () => {
     const allTime = els.allTime.checked;
     const startDate = els.startDate.value;
@@ -195,7 +201,14 @@ document.addEventListener('DOMContentLoaded', () => {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       chrome.tabs.sendMessage(
         tabs[0].id,
-        { action: 'startEncounterSummary', allTime, startDate, endDate },
+        {
+          action: 'startEncounterSummary',
+          allTime,
+          startDate,
+          endDate,
+          upload: els.uploadDoc.checked,
+          description: els.uploadDesc.value.trim(),
+        },
         () => {
           if (chrome.runtime.lastError) {
             handleError(
