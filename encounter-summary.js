@@ -167,9 +167,7 @@ async function runEncounterSummary(opts) {
   if (opts.upload) {
     const startMDY = formatMDY(filtered[0].date);
     const endMDY = formatMDY(filtered[filtered.length - 1].date);
-    const description =
-      (opts.description && opts.description.trim()) ||
-      `All encounters ${startMDY} - ${endMDY}`;
+    const description = `All Encounters from ${startMDY} to ${endMDY}`;
 
     encUpdateStatus("Uploading to Documents...", {
       count: batches.length,
