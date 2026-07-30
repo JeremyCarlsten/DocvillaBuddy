@@ -1,14 +1,32 @@
 # DV Invoice Downloader
 
-A Chrome extension that automates downloading invoices with balance due greater than $0.00 from DocVilla.
+A Chrome extension with two tools for DocVilla. The popup is page-aware and
+shows the tool that applies to the page you're on.
 
-## Features
+## Tools
+
+### Invoice Downloader (patients table page)
 
 - Automatically sorts table by Balance Due
 - Processes invoices across multiple pages
 - Downloads only invoices with balance greater than $0.00
 - Shows progress and provides status updates
-- Works with DocVilla's patient table interface
+
+### Encounter Summary (patient Encounters view)
+
+Merges a patient's encounter summaries into a single PDF for faxing, removing
+the manual "check 5, generate, save, repeat, then merge in Adobe" workflow.
+
+- Pick a date range or "All time" (future-dated encounters are always excluded)
+- Scrapes every encounter GUID across all pages (sets page size to 100, then
+  page-walks if needed)
+- Fetches DocVilla's bulk summary endpoint 5 encounters at a time (the server's
+  limit) and merges the results with `pdf-lib`
+- Produces one file, ordered oldest-to-newest:
+  `[PatientName]_Records_[start]_to_[end].pdf`
+- Fails loud: if any batch can't be fetched as a valid PDF, no file is created
+  so an incomplete record is never produced silently
+- The Documents page is out of scope; append those manually if needed
 
 ## Installation
 

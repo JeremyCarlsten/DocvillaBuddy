@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "DV Invoice Downloader",
-  "version": "1.0.0",
-  "description": "Automates downloading invoices with balance due greater than $0.00",
+  "version": "1.1.0",
+  "description": "Automates downloading invoices with balance due, and merging patient encounter summaries into a single PDF",
   "permissions": ["activeTab", "downloads", "scripting", "storage", "tabs", "webRequest"],
   "host_permissions": ["https://app.docvilla.com/*"],
   "action": {
@@ -16,7 +16,7 @@
   "content_scripts": [
     {
       "matches": ["https://app.docvilla.com/*"],
-      "js": ["lib/jszip.min.js", "content.js"]
+      "js": ["lib/jszip.min.js", "lib/pdf-lib.min.js", "content.js", "encounter-summary.js"]
     }
   ],
   "background": {
@@ -25,7 +25,7 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["lib/jszip.min.js"],
+      "resources": ["lib/jszip.min.js", "lib/pdf-lib.min.js"],
       "matches": ["https://app.docvilla.com/*"]
     }
   ],

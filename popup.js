@@ -1,215 +1,302 @@
 /**
- * Popup script for the DV Invoice Downloader extension
+ * Popup script for the DV Invoice Downloader extension.
+ *
+ * The popup is page-aware: it shows the Invoice tool on the patients table
+ * page and the Encounter Summary tool on a patient's Encounters view.
  */
 
 document.addEventListener('DOMContentLoaded', () => {
-  const startButton = document.getElementById('startDownload');
-  const stopButton = document.getElementById('stopDownload');
-  const statusElement = document.getElementById('status');
-  const progressElement = document.getElementById('progress');
-  const progressBarElement = document.getElementById('progressBar');
-  const summaryElement = document.getElementById('summary');
-  
-  console.log('[DV Invoice Downloader Popup] Popup initialized');
+  const els = {
+    toolTitle: document.getElementById('toolTitle'),
+    detecting: document.getElementById('detecting'),
+    noTool: document.getElementById('noTool'),
+    invoiceTool: document.getElementById('invoiceTool'),
+    encounterTool: document.getElementById('encounterTool'),
+    // invoice
+    startDownload: document.getElementById('startDownload'),
+    stopDownload: document.getElementById('stopDownload'),
+    invoiceStatus: document.getElementById('invoiceStatus'),
+    // encounter
+    allTime: document.getElementById('allTime'),
+    startDate: document.getElementById('startDate'),
+    endDate: document.getElementById('endDate'),
+    startEncounter: document.getElementById('startEncounter'),
+    stopEncounter: document.getElementById('stopEncounter'),
+    encounterStatus: document.getElementById('encounterStatus'),
+    // shared
+    progress: document.getElementById('progress'),
+    progressBar: document.getElementById('progressBar'),
+    summary: document.getElementById('summary'),
+  };
 
-  // Check if we're on the correct page
+  let activeTool = null; // 'invoice' | 'encounter' | null
+
+  console.log('[DV Popup] Initialized');
+
+  // --- Detect which tool applies to the current page ---
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    const currentUrl = tabs[0].url;
-    console.log(`[DV Invoice Downloader Popup] Current URL: ${currentUrl}`);
-    
-    if (!currentUrl.includes('app.docvilla.com')) {
-      statusElement.textContent = 'Please navigate to app.docvilla.com first';
-      startButton.disabled = true;
-      console.log('[DV Invoice Downloader Popup] Not on DocVilla site, disabling button');
-    } else {
-      console.log('[DV Invoice Downloader Popup] On DocVilla site, checking table presence');
-      
-      // Inject a script to check if the patient table is present
-      chrome.scripting.executeScript({
-        target: { tabId: tabs[0].id },
+    const tab = tabs[0];
+    if (!tab || !tab.url || !tab.url.includes('app.docvilla.com')) {
+      showNoTool('Please navigate to app.docvilla.com first.');
+      return;
+    }
+
+    chrome.scripting
+      .executeScript({
+        target: { tabId: tab.id },
         func: () => {
-          const tableExists = !!document.querySelector('table');
-          const paginationExists = !!document.querySelector('.dataTables_paginate');
-          return { 
-            tableExists, 
-            paginationExists,
-            tableInfo: tableExists ? {
-              headerCount: document.querySelectorAll('table thead th').length,
-              rowCount: document.querySelectorAll('table tbody tr').length
-            } : null
-          };
-        }
-      }).then(results => {
-        const result = results[0].result;
-        console.log('[DV Invoice Downloader Popup] Table check results:', result);
-        
-        if (!result.tableExists) {
-          statusElement.textContent = 'No patient table found on this page';
-          startButton.disabled = true;
+          const encountersPresent =
+            !!document.getElementById('getBulkEncSummaryDocBtn') ||
+            !!document.querySelector('tr[id^="patenc_"]');
+          const invoiceTablePresent =
+            !!document.querySelector('.viewOutstandingBalanceLink') ||
+            (!!document.querySelector('table') &&
+              !!document.querySelector('.dataTables_paginate'));
+          const encounterRows = document.querySelectorAll(
+            'tr[id^="patenc_"]'
+          ).length;
+          return { encountersPresent, invoiceTablePresent, encounterRows };
+        },
+      })
+      .then((results) => {
+        const r = results && results[0] ? results[0].result : null;
+        console.log('[DV Popup] Detection:', r);
+        if (r && r.encountersPresent) {
+          showEncounterTool(r.encounterRows);
+        } else if (r && r.invoiceTablePresent) {
+          showInvoiceTool();
         } else {
-          statusElement.textContent = `Ready to download invoices with balance due. (${result.tableInfo.rowCount} rows found)`;
+          showNoTool(
+            'No DocVilla tool applies here. Open a patient’s Encounters view or the patients table.'
+          );
         }
-      }).catch(err => {
-        console.error('[DV Invoice Downloader Popup] Error checking table:', err);
+      })
+      .catch((err) => {
+        console.error('[DV Popup] Detection error:', err);
+        showNoTool('Could not inspect this page. Try refreshing.');
       });
-    }
   });
 
-  // Get current download status
-  chrome.storage.local.get(['downloadStatus', 'downloadCount', 'totalCount', 'lastError'], (result) => {
-    console.log('[DV Invoice Downloader Popup] Retrieved storage data:', result);
-    
-    if (result.downloadStatus === 'in_progress') {
-      startButton.disabled = true;
-      stopButton.style.display = 'block';
-      statusElement.textContent = `Downloading invoices: ${result.downloadCount || 0} of ${result.totalCount || 'unknown'}`;
-      showProgress(result.downloadCount, result.totalCount);
-    } else if (result.downloadStatus === 'completed') {
-      showSummary(result.downloadCount || 0);
-    } else if (result.downloadStatus === 'error' && result.lastError) {
-      statusElement.textContent = `Error: ${result.lastError}`;
-      statusElement.style.color = '#d32f2f';
-      startButton.disabled = false;
-    }
-  });
+  function showNoTool(msg) {
+    els.detecting.style.display = 'none';
+    els.noTool.style.display = 'block';
+    els.noTool.textContent = msg;
+  }
 
-  // Start download button click handler
-  startButton.addEventListener('click', async () => {
-    console.log('[DV Invoice Downloader Popup] Start button clicked');
-    startButton.disabled = true;
-    stopButton.style.display = 'block';
-    statusElement.textContent = 'Starting download process...';
-    statusElement.style.color = '#555';
-    
-    // Reset storage
-    await chrome.storage.local.set({
+  function showInvoiceTool() {
+    activeTool = 'invoice';
+    els.detecting.style.display = 'none';
+    els.toolTitle.textContent = 'DV Invoice Downloader';
+    els.invoiceTool.style.display = 'flex';
+    restoreInProgressState();
+  }
+
+  function showEncounterTool(rowCount) {
+    activeTool = 'encounter';
+    els.detecting.style.display = 'none';
+    els.toolTitle.textContent = 'Encounter Summary';
+    els.encounterTool.style.display = 'flex';
+    els.encounterStatus.textContent =
+      typeof rowCount === 'number' && rowCount > 0
+        ? `Ready. ${rowCount} encounter(s) visible on this page.`
+        : 'Ready to build a merged encounter summary.';
+  }
+
+  // --- Invoice tool wiring (unchanged behavior) ---
+  els.startDownload.addEventListener('click', () => {
+    els.startDownload.disabled = true;
+    els.stopDownload.style.display = 'block';
+    setStatus('Starting download process...');
+
+    chrome.storage.local.set({
       downloadStatus: 'in_progress',
       downloadCount: 0,
       totalCount: 0,
-      lastError: null
+      lastError: null,
     });
-    
-    console.log('[DV Invoice Downloader Popup] Storage reset, sending message to content script');
-    
-    // Send message to content script
+
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      try {
-        chrome.tabs.sendMessage(tabs[0].id, { 
-          action: 'startDownload',
-          downloadAsZip: true // Always use ZIP mode
-        }, response => {
-          console.log('[DV Invoice Downloader Popup] Message sent to content script, response:', response);
+      chrome.tabs.sendMessage(
+        tabs[0].id,
+        { action: 'startDownload', downloadAsZip: true },
+        () => {
           if (chrome.runtime.lastError) {
-            console.error('[DV Invoice Downloader Popup] Error sending message:', chrome.runtime.lastError);
-            handleError(`Failed to communicate with page: ${chrome.runtime.lastError.message}`);
+            handleError(
+              `Failed to communicate with page: ${chrome.runtime.lastError.message}`
+            );
           }
-        });
-      } catch (error) {
-        console.error('[DV Invoice Downloader Popup] Error sending message:', error);
-        handleError(`Failed to start download: ${error.message}`);
-      }
+        }
+      );
     });
   });
 
-  // Stop download button click handler
-  stopButton.addEventListener('click', () => {
-    console.log('[DV Invoice Downloader Popup] Stop button clicked');
-    stopButton.disabled = true;
-    statusElement.textContent = 'Stopping download process...';
-    
+  els.stopDownload.addEventListener('click', () => {
+    els.stopDownload.disabled = true;
+    setStatus('Stopping...');
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      try {
-        chrome.tabs.sendMessage(tabs[0].id, { 
-          action: 'stopDownload'
-        }, response => {
-          console.log('[DV Invoice Downloader Popup] Stop message sent to content script, response:', response);
-          if (chrome.runtime.lastError) {
-            console.error('[DV Invoice Downloader Popup] Error sending stop message:', chrome.runtime.lastError);
-          }
-          
-          // Reset the UI regardless of response
-          setTimeout(() => {
-            stopButton.style.display = 'none';
-            stopButton.disabled = false;
-            startButton.disabled = false;
-            statusElement.textContent = 'Download stopped by user.';
-            
-            // Reset storage
-            chrome.storage.local.set({
-              downloadStatus: 'idle',
-              lastError: 'Download stopped by user'
-            });
-          }, 500);
-        });
-      } catch (error) {
-        console.error('[DV Invoice Downloader Popup] Error sending stop message:', error);
-      }
+      chrome.tabs.sendMessage(tabs[0].id, { action: 'stopDownload' }, () => {
+        setTimeout(() => {
+          els.stopDownload.style.display = 'none';
+          els.stopDownload.disabled = false;
+          els.startDownload.disabled = false;
+          setStatus('Download stopped by user.');
+          chrome.storage.local.set({ downloadStatus: 'idle' });
+        }, 500);
+      });
     });
   });
 
-  // Listen for status updates
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    console.log('[DV Invoice Downloader Popup] Received message:', message);
-    
-    if (message.action === 'updateStatus') {
-      statusElement.textContent = message.status;
-      
-      if (message.downloadCount !== undefined && message.totalCount !== undefined) {
-        showProgress(message.downloadCount, message.totalCount);
+  function restoreInProgressState() {
+    chrome.storage.local.get(
+      ['downloadStatus', 'downloadCount', 'totalCount', 'lastError'],
+      (result) => {
+        if (result.downloadStatus === 'in_progress') {
+          els.startDownload.disabled = true;
+          els.stopDownload.style.display = 'block';
+          setStatus(
+            `Downloading invoices: ${result.downloadCount || 0} of ${
+              result.totalCount || 'unknown'
+            }`
+          );
+          showProgress(result.downloadCount, result.totalCount);
+        }
       }
-      
-      if (message.completed) {
-        showSummary(message.downloadCount || 0);
-        startButton.disabled = false;
-        stopButton.style.display = 'none';
+    );
+  }
+
+  // --- Encounter tool wiring ---
+  els.allTime.addEventListener('change', () => {
+    const on = els.allTime.checked;
+    els.startDate.disabled = on;
+    els.endDate.disabled = on;
+  });
+
+  els.startEncounter.addEventListener('click', () => {
+    const allTime = els.allTime.checked;
+    const startDate = els.startDate.value;
+    const endDate = els.endDate.value;
+
+    if (!allTime) {
+      if (!startDate || !endDate) {
+        setStatus('Please pick both dates, or check "All time".', true);
+        return;
       }
-      
-      if (message.error) {
-        handleError(message.error);
-        stopButton.style.display = 'none';
+      if (startDate > endDate) {
+        setStatus('Start date must be on or before end date.', true);
+        return;
       }
-      
-      // Send a response to acknowledge receipt
-      sendResponse({ received: true });
     }
-    
-    return true; // Keep the channel open for async response
+
+    els.startEncounter.disabled = true;
+    els.stopEncounter.style.display = 'block';
+    els.summary.style.display = 'none';
+    setStatus('Starting...');
+
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      chrome.tabs.sendMessage(
+        tabs[0].id,
+        { action: 'startEncounterSummary', allTime, startDate, endDate },
+        () => {
+          if (chrome.runtime.lastError) {
+            handleError(
+              `Failed to communicate with page: ${chrome.runtime.lastError.message}`
+            );
+          }
+        }
+      );
+    });
   });
+
+  els.stopEncounter.addEventListener('click', () => {
+    els.stopEncounter.disabled = true;
+    setStatus('Stopping...');
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      chrome.tabs.sendMessage(
+        tabs[0].id,
+        { action: 'stopEncounterSummary' },
+        () => {
+          setTimeout(() => {
+            els.stopEncounter.style.display = 'none';
+            els.stopEncounter.disabled = false;
+            els.startEncounter.disabled = false;
+          }, 500);
+        }
+      );
+    });
+  });
+
+  // --- Shared status channel ---
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.action !== 'updateStatus') return;
+
+    setStatus(message.status);
+
+    if (
+      message.downloadCount !== undefined &&
+      message.totalCount !== undefined &&
+      message.totalCount
+    ) {
+      showProgress(message.downloadCount, message.totalCount);
+    }
+
+    if (message.error) {
+      handleError(message.error);
+    } else if (message.completed) {
+      showSummary(message.status);
+      resetButtons();
+    }
+
+    sendResponse({ received: true });
+    return true;
+  });
+
+  // --- Shared UI helpers ---
+  function currentStatusEl() {
+    return activeTool === 'encounter'
+      ? els.encounterStatus
+      : els.invoiceStatus;
+  }
+
+  function setStatus(text, isError) {
+    const el = currentStatusEl();
+    el.textContent = text;
+    el.style.color = isError ? '#d32f2f' : '#555';
+  }
 
   function showProgress(count, total) {
-    progressElement.style.display = 'block';
-    
+    els.progress.style.display = 'block';
     if (total > 0) {
-      const percentage = Math.min(Math.round((count / total) * 100), 100);
-      progressBarElement.style.width = `${percentage}%`;
-      console.log(`[DV Invoice Downloader Popup] Progress: ${count}/${total} (${percentage}%)`);
+      const pct = Math.min(Math.round((count / total) * 100), 100);
+      els.progressBar.style.width = `${pct}%`;
     } else {
-      progressBarElement.style.width = '0%';
+      els.progressBar.style.width = '0%';
     }
   }
 
-  function showSummary(count) {
-    summaryElement.style.display = 'block';
-    summaryElement.textContent = `Successfully downloaded ${count} invoice(s) as a ZIP file.`;
-    
-    chrome.storage.local.set({
-      downloadStatus: 'completed'
-    });
-    
-    console.log(`[DV Invoice Downloader Popup] Download completed: ${count} invoices as ZIP`);
+  function showSummary(text) {
+    els.summary.style.display = 'block';
+    els.summary.textContent = text;
+    els.progressBar.style.width = '100%';
+    if (activeTool === 'invoice') {
+      chrome.storage.local.set({ downloadStatus: 'completed' });
+    }
   }
-  
+
+  function resetButtons() {
+    els.startDownload.disabled = false;
+    els.stopDownload.style.display = 'none';
+    els.startEncounter.disabled = false;
+    els.stopEncounter.style.display = 'none';
+  }
+
   function handleError(errorMessage) {
-    statusElement.textContent = `Error: ${errorMessage}`;
-    statusElement.style.color = '#d32f2f';
-    startButton.disabled = false;
-    stopButton.style.display = 'none';
-    
-    chrome.storage.local.set({
-      downloadStatus: 'error',
-      lastError: errorMessage
-    });
-    
-    console.error(`[DV Invoice Downloader Popup] Error: ${errorMessage}`);
+    setStatus(`Error: ${errorMessage}`, true);
+    resetButtons();
+    if (activeTool === 'invoice') {
+      chrome.storage.local.set({
+        downloadStatus: 'error',
+        lastError: errorMessage,
+      });
+    }
   }
-}); 
+});

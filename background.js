@@ -85,9 +85,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     try {
       const dataUrl = message.pdfBase64;
       const filename = message.filename;
-      
-      // Download the PDF file
-      downloadBase64File(dataUrl, filename)
+
+      // Download the PDF file (saveAs honored when explicitly requested)
+      downloadBase64File(dataUrl, filename, message.saveAs)
         .then(result => {
           console.log("[DV Invoice Downloader Background] Base64 PDF download result:", result);
           sendResponse(result);
@@ -121,15 +121,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
  * @param {string} filename - Name for the file
  * @returns {Promise<object>} - Promise that resolves with the download result
  */
-async function downloadBase64File(dataUrl, filename) {
+async function downloadBase64File(dataUrl, filename, saveAs) {
   console.log(`[DV Invoice Downloader Background] Downloading base64 file as: ${filename}`);
-  
+
   try {
+    // Ask where to save for ZIP files, or when the caller explicitly requests it.
+    const promptForLocation =
+      saveAs !== undefined ? !!saveAs : filename.endsWith('.zip');
+
     // Start the download
     const downloadId = await chrome.downloads.download({
       url: dataUrl,
       filename: filename,
-      saveAs: filename.endsWith('.zip') // Only ask where to save for ZIP files
+      saveAs: promptForLocation
     });
     
     console.log(`[DV Invoice Downloader Background] Download started with ID: ${downloadId}`);
