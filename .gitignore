@@ -30,3 +30,5 @@ yarn-error.log*
 # Temporary files
 *.tmp
 *.temp 
+# Extension signing key (kept outside the repo)
+*.pem
