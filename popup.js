@@ -21,6 +21,7 @@ document.addEventListener('DOMContentLoaded', () => {
     startDate: document.getElementById('startDate'),
     endDate: document.getElementById('endDate'),
     uploadDoc: document.getElementById('uploadDoc'),
+    downloadLocal: document.getElementById('downloadLocal'),
     startEncounter: document.getElementById('startEncounter'),
     stopEncounter: document.getElementById('stopEncounter'),
     encounterStatus: document.getElementById('encounterStatus'),
@@ -188,6 +189,11 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
+    if (!els.uploadDoc.checked && !els.downloadLocal.checked) {
+      setStatus('Choose upload, local download, or both.', true);
+      return;
+    }
+
     els.startEncounter.disabled = true;
     els.stopEncounter.style.display = 'block';
     els.summary.style.display = 'none';
@@ -202,6 +208,7 @@ document.addEventListener('DOMContentLoaded', () => {
           startDate,
           endDate,
           upload: els.uploadDoc.checked,
+          download: els.downloadLocal.checked,
         },
         () => {
           if (chrome.runtime.lastError) {

@@ -67,6 +67,10 @@ async function runEncounterSummary(opts) {
     );
   }
 
+  if (!opts.upload && !opts.download) {
+    throw new Error("Choose upload, local download, or both.");
+  }
+
   const patientID = getPatientId();
   if (!patientID) {
     throw new Error("Could not determine the patient ID from the page URL.");
@@ -161,43 +165,55 @@ async function runEncounterSummary(opts) {
   const endLabel = formatDate(filtered[filtered.length - 1].date);
   const filename = `${sanitizeFilename(patientName)}_Records_${startLabel}_to_${endLabel}.pdf`;
 
-  await downloadMergedPdf(mergedBytes, filename);
+  const progress = { count: batches.length, total: batches.length };
 
-  // Optionally upload the same PDF back to the patient's Documents.
+  // Local download first (when requested), so it acts as a safety net.
+  if (opts.download) {
+    await downloadMergedPdf(mergedBytes, filename);
+  }
+
+  // Upload the merged PDF to the patient's Documents (the default action).
   if (opts.upload) {
     const startMDY = formatMDY(filtered[0].date);
     const endMDY = formatMDY(filtered[filtered.length - 1].date);
     const description = `All Encounters from ${startMDY} to ${endMDY}`;
 
-    encUpdateStatus("Uploading to Documents...", {
-      count: batches.length,
-      total: batches.length,
-    });
+    encUpdateStatus("Uploading to Documents...", progress);
 
     try {
       await uploadToDocuments(patientID, mergedBytes, filename, description);
     } catch (error) {
-      // The local file was already saved, so this is a partial success, not
-      // a hard failure. Surface it clearly and stop (do not mark error red).
-      encUpdateStatus(
-        `PDF saved as ${filename}, but the upload to Documents FAILED ` +
-          `(${error.message}). Upload it manually.`,
-        { count: batches.length, total: batches.length, completed: true }
-      );
+      if (opts.download) {
+        // A local copy exists, so this is a partial success, not a hard fail.
+        encUpdateStatus(
+          `PDF saved as ${filename}, but the upload to Documents FAILED ` +
+            `(${error.message}). Upload it manually.`,
+          { ...progress, completed: true }
+        );
+      } else {
+        // Nothing was saved anywhere — surface as an error so it gets retried.
+        encUpdateStatus(
+          `Upload to Documents FAILED (${error.message}). Nothing was saved — ` +
+            `try again, or tick "Also download a local copy".`,
+          { ...progress, error: error.message }
+        );
+      }
       return;
     }
 
+    const savedSuffix = opts.download ? ` and saved locally as ${filename}` : "";
     encUpdateStatus(
-      `Done. Merged ${filtered.length} encounters into ${filename} and ` +
-        `uploaded to Documents.`,
-      { count: batches.length, total: batches.length, completed: true }
+      `Done. Merged ${filtered.length} encounters and uploaded to Documents` +
+        `${savedSuffix}.`,
+      { ...progress, completed: true }
     );
     return;
   }
 
+  // Download-only.
   encUpdateStatus(
-    `Done. Merged ${filtered.length} encounters into ${filename}`,
-    { count: batches.length, total: batches.length, completed: true }
+    `Done. Merged ${filtered.length} encounters into ${filename}.`,
+    { ...progress, completed: true }
   );
 }
 
