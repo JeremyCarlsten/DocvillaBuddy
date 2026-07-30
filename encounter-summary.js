@@ -12,9 +12,39 @@
  */
 
 const ENC = "[DV Encounter Summary]";
+const OPEN_DOCS_FLAG = "dvOpenDocsAfterReload";
 
 let encStopRequested = false;
 let encIsProcessing = false;
+
+/**
+ * Runs on every page load. If we just uploaded a document and reloaded, click
+ * the Documents nav item so the user lands on the (now-populated) Documents
+ * list. We navigate by clicking rather than via ?active=documents, which loads
+ * blank on a cold page.
+ */
+(function openDocumentsAfterReload() {
+  let flagged = false;
+  try {
+    flagged = sessionStorage.getItem(OPEN_DOCS_FLAG) === "1";
+    if (flagged) sessionStorage.removeItem(OPEN_DOCS_FLAG);
+  } catch (e) {
+    return;
+  }
+  if (!flagged) return;
+
+  let tries = 0;
+  const timer = setInterval(() => {
+    tries++;
+    const link = document.getElementById("documentsLink");
+    if (link) {
+      clearInterval(timer);
+      link.click();
+    } else if (tries > 40) {
+      clearInterval(timer); // give up after ~20s
+    }
+  }, 500);
+})();
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "startEncounterSummary" && !encIsProcessing) {
@@ -204,11 +234,17 @@ async function runEncounterSummary(opts) {
     const savedSuffix = opts.download ? ` and saved locally as ${filename}` : "";
     encUpdateStatus(
       `Done. Merged ${filtered.length} encounters and uploaded to Documents` +
-        `${savedSuffix}. Reloading to show the new document...`,
+        `${savedSuffix}. Opening the Documents page...`,
       { ...progress, completed: true }
     );
-    // Reload so the uploaded document appears in the Documents list. The delay
-    // lets the status message reach the popup and any local download flush.
+    // Reload so the uploaded document appears, then (after reload) the
+    // openDocumentsAfterReload routine clicks into the Documents tab. The
+    // delay lets the status message reach the popup and any download flush.
+    try {
+      sessionStorage.setItem(OPEN_DOCS_FLAG, "1");
+    } catch (e) {
+      /* sessionStorage unavailable; we'll just reload */
+    }
     setTimeout(() => window.location.reload(), 1200);
     return;
   }
