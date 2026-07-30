@@ -204,9 +204,12 @@ async function runEncounterSummary(opts) {
     const savedSuffix = opts.download ? ` and saved locally as ${filename}` : "";
     encUpdateStatus(
       `Done. Merged ${filtered.length} encounters and uploaded to Documents` +
-        `${savedSuffix}.`,
+        `${savedSuffix}. Reloading to show the new document...`,
       { ...progress, completed: true }
     );
+    // Reload so the uploaded document appears in the Documents list. The delay
+    // lets the status message reach the popup and any local download flush.
+    setTimeout(() => window.location.reload(), 1200);
     return;
   }
 

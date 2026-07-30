@@ -98,6 +98,14 @@ document.addEventListener('DOMContentLoaded', () => {
     els.detecting.style.display = 'none';
     els.toolTitle.textContent = 'Encounter Summary';
     els.encounterTool.style.display = 'flex';
+
+    // Default the end date to today (local).
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    els.endDate.value = `${y}-${m}-${d}`;
+
     els.encounterStatus.textContent =
       typeof rowCount === 'number' && rowCount > 0
         ? `Ready. ${rowCount} encounter(s) visible on this page.`
