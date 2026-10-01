@@ -1,5 +1,5 @@
 /**
- * Background script for DV Invoice Downloader
+ * Background script for Docvilla Buddy
  * Handles communication between content script and Chrome APIs
  */
 

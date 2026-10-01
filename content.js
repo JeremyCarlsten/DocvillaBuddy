@@ -1,5 +1,5 @@
 /**
- * Content script for DV Invoice Downloader
+ * Content script for Docvilla Buddy
  * Handles the extraction of invoice IDs and initiates downloads
  */
 

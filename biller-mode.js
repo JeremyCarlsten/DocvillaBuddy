@@ -1,5 +1,5 @@
 /**
- * Biller Mode content script for DV Invoice Downloader
+ * Biller Mode content script for Docvilla Buddy
  *
  * Takes a biller from one Submit Claim page to the next with one click.
  *

@@ -1,5 +1,5 @@
 /**
- * Encounter Summary content script for DV Invoice Downloader
+ * Encounter Summary content script for Docvilla Buddy
  *
  * Scrapes every encounter GUID for the patient currently open on the
  * PatientProfile / Encounters view, fetches DocVilla's bulk encounter
