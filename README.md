@@ -1,6 +1,6 @@
 # DV Invoice Downloader
 
-A Chrome extension with two tools for DocVilla. The popup is page-aware and
+A Chrome extension with three tools for DocVilla. The popup is page-aware and
 shows the tool that applies to the page you're on.
 
 ## Tools
@@ -27,6 +27,28 @@ the manual "check 5, generate, save, repeat, then merge in Adobe" workflow.
 - Fails loud: if any batch can't be fetched as a valid PDF, no file is created
   so an incomplete record is never produced silently
 - The Documents page is out of scope; append those manually if needed
+
+### Biller Mode (any DocVilla page)
+
+One click from a submitted claim to the next Submit Claim page. Turn it on
+from the popup; a floating panel appears on every DocVilla page.
+
+- **Next claim** (in the panel, and on the "submitted successfully" modal)
+  opens the Consults tab, sets Provider, Status = Completed and the date range
+  (default: last Monday–Sunday), searches, then opens the oldest eligible
+  encounter and clicks "Submit Claim". The biller always clicks
+  `#submitClaimBtn` themselves — the extension never submits.
+- Eligible = a "Signed Off" status badge and none of these progress badges:
+  Billed, Pt Declined Phone, Pt Declined Text, Pt Declined Email,
+  Pt Not Reachable, LWBS Unbilled, Office Cancelled, No Show,
+  Late Cancellation.
+- **Skip** puts the current encounter on a skip list (cleared when Biller Mode
+  is turned off, or with "Clear skips").
+- **Show billable only** (Encounters page) hides ineligible rows.
+- While Next works, a cover hides the page so it doesn't jump around.
+- Every "Next" re-scans DocVilla, so there's no queue to go stale. If anything
+  unexpected happens (missing element, table doesn't load in 15s, login page)
+  it stops and shows a red message in the panel.
 
 ## Installation
 

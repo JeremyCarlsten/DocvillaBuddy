@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DV Invoice Downloader",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Automates downloading invoices with balance due, and merging patient encounter summaries into a single PDF",
   "permissions": ["activeTab", "downloads", "scripting", "storage", "tabs", "webRequest"],
   "host_permissions": ["https://app.docvilla.com/*"],
@@ -16,7 +16,12 @@
   "content_scripts": [
     {
       "matches": ["https://app.docvilla.com/*"],
-      "js": ["lib/jszip.min.js", "lib/pdf-lib.min.js", "content.js", "encounter-summary.js"]
+      "js": ["biller-overlay.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://app.docvilla.com/*"],
+      "js": ["lib/jszip.min.js", "lib/pdf-lib.min.js", "content.js", "encounter-summary.js", "biller-mode.js"]
     }
   ],
   "background": {
