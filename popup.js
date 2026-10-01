@@ -25,6 +25,9 @@ document.addEventListener('DOMContentLoaded', () => {
     startEncounter: document.getElementById('startEncounter'),
     stopEncounter: document.getElementById('stopEncounter'),
     encounterStatus: document.getElementById('encounterStatus'),
+    // biller mode
+    billerRow: document.getElementById('billerRow'),
+    billerMode: document.getElementById('billerMode'),
     // shared
     progress: document.getElementById('progress'),
     progressBar: document.getElementById('progressBar'),
@@ -42,6 +45,8 @@ document.addEventListener('DOMContentLoaded', () => {
       showNoTool('Please navigate to app.docvilla.com first.');
       return;
     }
+
+    initBillerToggle();
 
     chrome.scripting
       .executeScript({
@@ -78,6 +83,26 @@ document.addEventListener('DOMContentLoaded', () => {
         showNoTool('Could not inspect this page. Try refreshing.');
       });
   });
+
+  // --- Biller Mode toggle (settings shared with biller-mode.js) ---
+  function initBillerToggle() {
+    const KEY = 'billerMode';
+    els.billerRow.style.display = 'flex';
+    chrome.storage.local.get(KEY, (r) => {
+      els.billerMode.checked = !!(r[KEY] && r[KEY].enabled);
+    });
+    els.billerMode.addEventListener('change', () => {
+      const on = els.billerMode.checked;
+      chrome.storage.local.get(KEY, (r) => {
+        const cur = r[KEY] || {};
+        // Turning off also clears the skip list.
+        const next = on
+          ? { ...cur, enabled: true }
+          : { ...cur, enabled: false, skipped: [] };
+        chrome.storage.local.set({ [KEY]: next });
+      });
+    });
+  }
 
   function showNoTool(msg) {
     els.detecting.style.display = 'none';
