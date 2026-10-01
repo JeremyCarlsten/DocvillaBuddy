@@ -1,4 +1,4 @@
-# DV Invoice Downloader
+# Docvilla Buddy
 
 A Chrome extension with three tools for DocVilla. The popup is page-aware and
 shows the tool that applies to the page you're on.

@@ -1,4 +1,4 @@
-# DV Invoice Downloader (ZIP Version)
+# Docvilla Buddy: Invoice Downloader (ZIP Version)
 
 This Chrome extension automates downloading all invoices with balance due greater than $0.00 from DocVilla as a single ZIP file.
 

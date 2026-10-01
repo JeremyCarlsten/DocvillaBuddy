@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "DV Invoice Downloader",
+  "name": "Docvilla Buddy",
   "version": "1.2.0",
-  "description": "Automates downloading invoices with balance due, and merging patient encounter summaries into a single PDF",
+  "description": "Billing helpers for DocVilla: invoice downloads, merged encounter summaries, and Biller Mode for moving claim to claim",
   "permissions": ["activeTab", "downloads", "scripting", "storage", "tabs", "webRequest"],
   "host_permissions": ["https://app.docvilla.com/*"],
   "action": {

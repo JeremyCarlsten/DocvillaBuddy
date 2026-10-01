@@ -1,5 +1,5 @@
 /**
- * Popup script for the DV Invoice Downloader extension.
+ * Popup script for the Docvilla Buddy extension.
  *
  * The popup is page-aware: it shows the Invoice tool on the patients table
  * page and the Encounter Summary tool on a patient's Encounters view.
@@ -113,7 +113,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function showInvoiceTool() {
     activeTool = 'invoice';
     els.detecting.style.display = 'none';
-    els.toolTitle.textContent = 'DV Invoice Downloader';
+    els.toolTitle.textContent = 'Invoice Downloader';
     els.invoiceTool.style.display = 'flex';
     restoreInProgressState();
   }
