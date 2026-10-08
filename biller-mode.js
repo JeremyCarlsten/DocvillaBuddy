@@ -47,6 +47,16 @@
   ];
 
   const STEP_TIMEOUT_MS = 15000;
+  const POLL_MS = 150;
+  // How long the table has to hold still before its contents are believable.
+  const CONTENT_STABLE_MS = 1200;
+  // The first paint of the Encounters page is followed by a full reload.
+  const FIRST_LOAD_STABLE_MS = 2500;
+  // DocVilla puts up DataTables' "No data available" row while a search runs,
+  // for ~3s on a big date range. An empty list is the one answer that ends the
+  // scan as "All caught up", so make it hold still a good while longer than a
+  // search takes before believing it.
+  const EMPTY_STABLE_MS = 5000;
   const PENDING_MAX_AGE_MS = 60000;
   const SUBMIT_MAX_TRIES = 3;
 
@@ -54,6 +64,7 @@
   let busy = false;
   let message = null; // { text, kind: "info" | "error" | "done" }
   let rowCounts = null; // { shown, eligible } for the filter toggle
+  let watchTimer = null; // table-state logging during a scan
   let ui = null;
 
   function defaultSettings() {
@@ -241,7 +252,9 @@
     const name = nameEl.textContent.trim();
     const when = parseWhen(tr.cells[2] ? tr.cells[2].textContent : tr.textContent);
     const label = `${name} (${when ? when.toLocaleDateString() : "no date"})`;
-    return { id: tr.id, eligible, when, label };
+    const status = badgeTexts(".encounterStatusBadge").join(" + ") || "no status badge";
+    const prog = progress.join(" + ") || "no progress badge";
+    return { id: tr.id, eligible, when, label, status, progress: prog };
   }
 
   /** "Pt. Declined  Email " -> "pt declined email" */
@@ -259,9 +272,92 @@
     );
   }
 
+  /**
+   * Find one of a table's own DataTables control divs (length menu, info text,
+   * pager, processing spinner).
+   *
+   * The Encounters page holds more than one DataTable and DocVilla doesn't
+   * always wrap them in .dataTables_wrapper, so a document-wide lookup can
+   * hand back another table's controls. A foreign pager reads as "disabled",
+   * which ends the page walk after page 1 and makes the scan report "All
+   * caught up" while later pages still hold claims. So: resolve from the
+   * table's own id (DataTables names the divs <id>_length, <id>_info,
+   * <id>_paginate, <id>_processing), then its wrapper, then the nearest
+   * ancestor that owns exactly one table. Never guess document-wide.
+   */
+  function dtPart(table, suffix, selector) {
+    if (!table) return null;
+    if (table.id) {
+      const byId = document.getElementById(`${table.id}_${suffix}`);
+      if (byId) return byId;
+    }
+    const wrapper = table.closest(".dataTables_wrapper");
+    if (wrapper) {
+      const inWrapper = wrapper.querySelector(selector);
+      if (inWrapper) return inWrapper;
+    }
+    return nearestPart(table, selector);
+  }
+
+  /**
+   * Walk up from the table until an ancestor holds a matching control div.
+   * Only trust it while that ancestor still owns a single table; two tables
+   * under one node means the match could belong to either, so give up rather
+   * than drive the wrong one.
+   */
+  function nearestPart(table, selector) {
+    for (let node = table.parentElement; node; node = node.parentElement) {
+      const found = node.querySelectorAll(selector);
+      if (found.length > 1) return null;
+      if (found.length === 1) {
+        return node.querySelectorAll("table").length === 1 ? found[0] : null;
+      }
+    }
+    return null;
+  }
+
+  /** The pager that belongs to this table, or null if it has none. */
+  function dtPaginate(table) {
+    if (!table) return null;
+    const own = dtPart(table, "paginate", ".dataTables_paginate");
+    if (own) return own;
+    // Buttons carry aria-controls="<table id>" even with no pager container.
+    if (table.id) {
+      const btn = document.querySelector(
+        `.paginate_button[aria-controls="${CSS.escape(table.id)}"]`
+      );
+      if (btn) return btn.closest(".dataTables_paginate") || btn.parentElement;
+    }
+    return null;
+  }
+
+  /** "Showing 1 to 100 of 812 entries" -> { from: 1, to: 100, total: 812 }. */
+  function infoCounts(table) {
+    const info = dtPart(table, "info", ".dataTables_info");
+    if (!info) return null;
+    const text = info.textContent.replace(/,/g, "");
+    const full = text.match(/showing\s+(\d+)\s+to\s+(\d+)\s+of\s+(\d+)/i);
+    if (full) {
+      return {
+        from: parseInt(full[1], 10),
+        to: parseInt(full[2], 10),
+        total: parseInt(full[3], 10),
+      };
+    }
+    const total = text.match(/of\s+(\d+)\s+entr/i);
+    return total
+      ? { from: null, to: null, total: parseInt(total[1], 10) }
+      : null;
+  }
+
+  /** How many entries the filtered list holds, or null if the table won't say. */
+  function tableTotal(table) {
+    const counts = infoCounts(table);
+    return counts ? counts.total : null;
+  }
+
   function tableProcessing(table) {
-    const wrapper = table && table.closest(".dataTables_wrapper");
-    const el = (wrapper || document).querySelector(".dataTables_processing");
+    const el = dtPart(table, "processing", ".dataTables_processing");
     return !!el && getComputedStyle(el).display !== "none";
   }
 
@@ -306,8 +402,7 @@
   function tableSignature() {
     const table = findEncounterTable();
     if (!table) return "";
-    const wrapper = table.closest(".dataTables_wrapper");
-    const info = wrapper && wrapper.querySelector(".dataTables_info");
+    const info = dtPart(table, "info", ".dataTables_info");
     const ids = Array.from(table.querySelectorAll("tbody tr"))
       .map((tr) => tr.id)
       .join(",");
@@ -321,7 +416,25 @@
    *  - a client-side page/length change reuses the same <tr> nodes, so the
    *    markers survive but the row IDs and "Showing…" text change.
    */
-  async function redrawAfter(action, what) {
+  async function redrawAfter(action, what, expect) {
+    // With an expectation ("page 6 should be showing") there's a positive
+    // signal to check, so skip the quiet period entirely: the pager, the
+    // "Showing X to Y" text and the row count agreeing IS the loaded state.
+    if (expect) {
+      // Page 5 and page 6 both hold 100 rows, so the counts agreeing isn't
+      // enough on its own - the rows themselves have to have changed.
+      const before = tableSignature();
+      action();
+      try {
+        return await waitForContent(STEP_TIMEOUT_MS, CONTENT_STABLE_MS, {
+          ...expect,
+          notSignature: before,
+        });
+      } catch (err) {
+        throw new Error(`The encounters table didn't reload after ${what}.`);
+      }
+    }
+
     const table = findEncounterTable();
     const scope = table || document;
     scope
@@ -339,8 +452,11 @@
         if (!fresh || tableProcessing(fresh)) continue;
         const replaced = !document.querySelector('tr[data-dvbm-stale="1"]');
         if (replaced || tableSignature() !== before) {
+          const hasRows = await waitForContent(
+            STEP_TIMEOUT_MS + EMPTY_STABLE_MS
+          );
           await settle(500, 3000);
-          return;
+          return hasRows;
         }
       }
       throw new Error(`The encounters table didn't reload after ${what}.`);
@@ -349,6 +465,133 @@
         .querySelectorAll('tr[data-dvbm-stale="1"]')
         .forEach((tr) => tr.removeAttribute("data-dvbm-stale"));
     }
+  }
+
+  /**
+   * DocVilla empties the table while its search runs, so "the rows changed"
+   * is not the same as "the results are in": for a moment the table has no
+   * rows, no pager and reads "0 entries". Reading there is how a full list of
+   * claims turns into "All caught up". Wait for real rows, or for DataTables'
+   * own "no data" cell, which is the only honest empty.
+   *
+   * Returns true when there are rows, false on a genuinely empty result.
+   */
+  async function waitForContent(
+    timeoutMs = STEP_TIMEOUT_MS,
+    stableMs = CONTENT_STABLE_MS,
+    expect = null
+  ) {
+    const deadline = Date.now() + timeoutMs;
+    let lastKey = null;
+    let stableSince = Date.now();
+    let last = null;
+
+    while (Date.now() < deadline) {
+      const snap = tableSnapshot();
+      last = snap;
+      // Everything the expected page should look like. No quiet period can
+      // add to this, so take it and move on.
+      const onExpectedPage =
+        !expect ||
+        expect.page == null ||
+        snap.page == null ||
+        snap.page === expect.page;
+      if (
+        expect &&
+        expect.page != null &&
+        snap.page === expect.page &&
+        !snap.processing &&
+        !snap.empty &&
+        snap.expectRows !== null &&
+        snap.rows === snap.expectRows &&
+        (expect.notSignature == null || tableSignature() !== expect.notSignature)
+      ) {
+        return true;
+      }
+
+      // Nothing to check against: the page renders once, then replaces
+      // itself when the real results land, and a short first render shows
+      // fewer rows than "Showing X to Y" promises. Wait for the row count
+      // and that text to agree, then for the table to hold still.
+      const ready =
+        !!snap.tableId &&
+        !snap.processing &&
+        onExpectedPage &&
+        (snap.rows > 0 || snap.empty) &&
+        (snap.empty || snap.expectRows === null || snap.rows >= snap.expectRows);
+
+      const key = JSON.stringify(snap);
+      const needed = snap.empty ? Math.max(stableMs, EMPTY_STABLE_MS) : stableMs;
+      if (!ready || key !== lastKey) {
+        lastKey = key;
+        stableSince = Date.now();
+      } else if (Date.now() - stableSince >= needed) {
+        return snap.rows > 0;
+      }
+      await sleep(POLL_MS);
+    }
+
+    console.warn(`${BM} Table never settled. Last state:`, last);
+    throw new Error(
+      "The encounters list never finished loading. Press Next to try again."
+    );
+  }
+
+  /**
+   * What the encounters table looks like right now, with no patient data in
+   * it: element ids, counts, page numbers and DataTables' own "Showing X to Y
+   * of Z entries" text. Safe to log.
+   */
+  function tableSnapshot() {
+    const table = findEncounterTable();
+    if (!table) return { tableId: null, note: "no encounters table found" };
+    const pager = dtPaginate(table);
+    const state = pagerState(pager);
+    const info = dtPart(table, "info", ".dataTables_info");
+    const lengthDiv = dtPart(table, "length", ".dataTables_length");
+    const select = lengthDiv && lengthDiv.querySelector("select");
+    const counts = infoCounts(table);
+    const perPage = select ? parseInt(select.value, 10) : NaN;
+    let expectRows = null;
+    if (counts && counts.from !== null) expectRows = counts.to - counts.from + 1;
+    else if (counts && perPage > 0) expectRows = Math.min(counts.total, perPage);
+    return {
+      tableId: table.id || "(table has no id)",
+      rows: table.querySelectorAll("tbody tr[id]").length,
+      expectRows,
+      empty: !!table.querySelector(".dataTables_empty"),
+      processing: tableProcessing(table),
+      info: info ? info.textContent.trim() : "(no info text)",
+      total: counts ? counts.total : null,
+      page: state ? state.current : null,
+      pages: state ? state.last : null,
+      pagerId: pager ? pager.id || "(pager has no id)" : "(no pager)",
+      pageSize: select ? select.value : "(no length menu)",
+    };
+  }
+
+  /**
+   * Log the table's state whenever it changes, with a stopwatch, so a
+   * load-then-reload shows up as two steps instead of one lucky reading.
+   */
+  function startTableWatch(label) {
+    stopTableWatch();
+    const t0 = Date.now();
+    let prev = null;
+    const tick = () => {
+      const snap = tableSnapshot();
+      const key = JSON.stringify(snap);
+      if (key === prev) return;
+      prev = key;
+      console.log(`${BM} ${label} +${Date.now() - t0}ms`, snap);
+    };
+    tick();
+    watchTimer = setInterval(tick, 200);
+  }
+
+  function stopTableWatch() {
+    if (watchTimer) clearInterval(watchTimer);
+    watchTimer = null;
   }
 
   function fire(el, type) {
@@ -363,13 +606,9 @@
     const { start, end } = effectiveRange();
 
     // Let DocVilla's own first load finish before we start changing things.
-    await waitFor(
-      () => {
-        const t = findEncounterTable();
-        return t && !tableProcessing(t);
-      },
-      "the encounters table"
-    );
+    // It paints, then replaces itself, so wait out a longer quiet period:
+    // filters set against the first paint get thrown away by the reload.
+    await waitForContent(STEP_TIMEOUT_MS * 2, FIRST_LOAD_STABLE_MS);
     await settle();
 
     const providerSel = document.getElementById("providersSelectDropdown");
@@ -409,22 +648,21 @@
       fire(box, "change");
     }
 
-    await redrawAfter(() => search.click(), "the date search");
+    return await redrawAfter(() => search.click(), "the date search");
   }
 
   function paginateButtons(table) {
-    const wrapper = table && table.closest(".dataTables_wrapper");
-    return (wrapper || document).querySelectorAll(
-      ".paginate_button:not(.next):not(.previous)"
-    );
+    const pager = dtPaginate(table);
+    if (!pager) return [];
+    return pager.querySelectorAll(".paginate_button:not(.next):not(.previous)");
   }
 
   /** Pick the largest "Show N entries" option so there are fewer pages. */
   async function setPageLengthMax() {
     const table = findEncounterTable();
-    if (!table || paginateButtons(table).length <= 1) return;
-    const wrapper = table.closest(".dataTables_wrapper");
-    const select = wrapper && wrapper.querySelector(".dataTables_length select");
+    if (!table) return;
+    const lengthDiv = dtPart(table, "length", ".dataTables_length");
+    const select = lengthDiv && lengthDiv.querySelector("select");
     if (!select) return;
 
     const values = Array.from(select.options).map((o) => parseInt(o.value, 10));
@@ -433,14 +671,21 @@
       : Math.max(...values.filter((v) => !isNaN(v)));
     if (!isFinite(best) || select.value === String(best)) return;
 
-    await redrawAfter(() => {
-      select.value = String(best);
-      fire(select, "change");
-    }, "changing the page size");
+    await redrawAfter(
+      () => {
+        select.value = String(best);
+        fire(select, "change");
+      },
+      "changing the page size",
+      { page: 1 }
+    );
   }
 
   /** Read every encounter row across all pages. */
-  async function collectRows() {
+  async function collectRows(knownHasRows) {
+    const hasRows =
+      knownHasRows === undefined ? await waitForContent() : knownHasRows;
+
     // Only a speed-up; walking the pages below still covers everything.
     try {
       await setPageLengthMax();
@@ -449,20 +694,100 @@
     }
 
     const byId = new Map();
-    for (let page = 0; page < 50; page++) {
+    let total = null;
+    let lastPage = null; // the pager's highest page number, e.g. 17
+    let visited = 0;
+    let unreadable = 0; // rows that don't look like encounters
+
+    for (let page = 0; page < 60; page++) {
       const table = findEncounterTable();
+      const pager = dtPaginate(table);
+      const state = pagerState(pager);
+      if (total === null) total = tableTotal(table);
+      if (lastPage === null && state) lastPage = state.last;
+
       if (table) {
         table.querySelectorAll("tbody tr").forEach((tr) => {
           const r = readRow(tr);
-          if (r && !byId.has(r.id)) byId.set(r.id, { ...r, order: byId.size });
+          if (!r) {
+            if (tr.id) unreadable++;
+            return;
+          }
+          if (!byId.has(r.id)) byId.set(r.id, { ...r, order: byId.size });
         });
       }
-      const wrapper = table && table.closest(".dataTables_wrapper");
-      const next = (wrapper || document).querySelector(".paginate_button.next");
+      visited++;
+      console.log(
+        `${BM} page ${state ? state.current : "?"} of ${
+          state ? state.last : "?"
+        }: ${byId.size} row(s) read so far`
+      );
+
+      const next = pager && pager.querySelector(".paginate_button.next");
       if (!next || next.classList.contains("disabled")) break;
-      await redrawAfter(() => next.click(), "moving to the next page");
+      await redrawAfter(
+        () => next.click(),
+        "moving to the next page",
+        state && state.current ? { page: state.current + 1 } : null
+      );
+
+      // The pager's "current" button has to move, or we'd re-read one page
+      // until the loop runs out and call that the whole list.
+      const after = pagerState(dtPaginate(findEncounterTable()));
+      if (state && after && state.current && after.current === state.current) {
+        throw new Error(
+          `Stuck on page ${state.current} of ${state.last} of encounters. Check the later pages manually.`
+        );
+      }
     }
-    return Array.from(byId.values());
+
+    const rows = Array.from(byId.values());
+    if (!rows.length && hasRows) {
+      throw new Error(
+        "Couldn't read any encounters even though the list has rows. Try Next again."
+      );
+    }
+    console.log(
+      `${BM} Read ${rows.length} rows over ${visited} page(s); pager said ${
+        lastPage === null ? "no page count" : lastPage + " page(s)"
+      }, table reports ${total === null ? "no total" : total + " entries"}${
+        unreadable ? `, ${unreadable} row(s) unreadable` : ""
+      }`
+    );
+
+    // Two independent coverage checks, because a missed page shows up as
+    // "All caught up" - the worst way for this to fail.
+    if (lastPage !== null && visited < lastPage) {
+      throw new Error(
+        `Only read ${visited} of ${lastPage} pages of encounters. Check the later pages manually.`
+      );
+    }
+    if (total !== null && rows.length + unreadable < total) {
+      throw new Error(
+        `Only read ${rows.length} of ${total} encounters - couldn't page through them all. Check the later pages manually.`
+      );
+    }
+    return rows;
+  }
+
+  /**
+   * The pager's current page and highest page number. DataTables' simple_numbers
+   * pager always shows the last page button (1 2 3 4 5 … 17), so `last` is the
+   * real page count even while the middle numbers shift around.
+   */
+  function pagerState(pager) {
+    if (!pager) return null;
+    let current = null;
+    let last = 0;
+    pager
+      .querySelectorAll(".paginate_button:not(.next):not(.previous)")
+      .forEach((b) => {
+        const n = parseInt(b.textContent.trim(), 10);
+        if (isNaN(n)) return;
+        if (b.classList.contains("current")) current = n;
+        if (n > last) last = n;
+      });
+    return last ? { current, last } : null;
   }
 
   /** Oldest date of service first; undated rows keep table order at the end. */
@@ -548,8 +873,14 @@
 
   async function scanAndOpen() {
     setMessage(`Searching ${rangeLabel()}…`);
-    await applyFilters();
-    const rows = await collectRows();
+    startTableWatch("table");
+    let rows;
+    try {
+      const hasRows = await applyFilters();
+      rows = await collectRows(hasRows);
+    } finally {
+      stopTableWatch();
+    }
     applyRowFilter();
 
     const skipped = new Set(settings.skipped);
@@ -557,8 +888,18 @@
       .filter((r) => r.eligible && !skipped.has(r.id))
       .sort(byDateThenOrder);
     console.log(
-      `${BM} ${rows.length} rows, ${candidates.length} eligible and not skipped`
+      `${BM} ${rangeLabel()}: ${rows.length} rows, ${candidates.length} eligible and not skipped`
     );
+    if (candidates.length === 0 && rows.length) {
+      // Most often a status/progress badge this script doesn't treat as
+      // billable. Count the badge combinations it saw - no patient data.
+      const tally = {};
+      rows.forEach((r) => {
+        const key = `status "${r.status}" | progress "${r.progress}"`;
+        tally[key] = (tally[key] || 0) + 1;
+      });
+      console.log(`${BM} Nothing billable. Badges seen, by row count:`, tally);
+    }
 
     if (candidates.length === 0) {
       clearPending();
