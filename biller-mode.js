@@ -47,6 +47,7 @@
   ];
 
   const STEP_TIMEOUT_MS = 15000;
+  const POLL_MS = 150;
   // How long the table has to hold still before its contents are believable.
   const CONTENT_STABLE_MS = 1200;
   // The first paint of the Encounters page is followed by a full reload.
@@ -415,7 +416,25 @@
    *  - a client-side page/length change reuses the same <tr> nodes, so the
    *    markers survive but the row IDs and "Showing…" text change.
    */
-  async function redrawAfter(action, what) {
+  async function redrawAfter(action, what, expect) {
+    // With an expectation ("page 6 should be showing") there's a positive
+    // signal to check, so skip the quiet period entirely: the pager, the
+    // "Showing X to Y" text and the row count agreeing IS the loaded state.
+    if (expect) {
+      // Page 5 and page 6 both hold 100 rows, so the counts agreeing isn't
+      // enough on its own - the rows themselves have to have changed.
+      const before = tableSignature();
+      action();
+      try {
+        return await waitForContent(STEP_TIMEOUT_MS, CONTENT_STABLE_MS, {
+          ...expect,
+          notSignature: before,
+        });
+      } catch (err) {
+        throw new Error(`The encounters table didn't reload after ${what}.`);
+      }
+    }
+
     const table = findEncounterTable();
     const scope = table || document;
     scope
@@ -433,9 +452,11 @@
         if (!fresh || tableProcessing(fresh)) continue;
         const replaced = !document.querySelector('tr[data-dvbm-stale="1"]');
         if (replaced || tableSignature() !== before) {
-          await waitForContent(STEP_TIMEOUT_MS + EMPTY_STABLE_MS);
+          const hasRows = await waitForContent(
+            STEP_TIMEOUT_MS + EMPTY_STABLE_MS
+          );
           await settle(500, 3000);
-          return;
+          return hasRows;
         }
       }
       throw new Error(`The encounters table didn't reload after ${what}.`);
@@ -457,7 +478,8 @@
    */
   async function waitForContent(
     timeoutMs = STEP_TIMEOUT_MS,
-    stableMs = CONTENT_STABLE_MS
+    stableMs = CONTENT_STABLE_MS,
+    expect = null
   ) {
     const deadline = Date.now() + timeoutMs;
     let lastKey = null;
@@ -467,12 +489,34 @@
     while (Date.now() < deadline) {
       const snap = tableSnapshot();
       last = snap;
-      // The page renders once, then replaces itself when the real results
-      // land. A short first render shows fewer rows than "Showing X to Y"
-      // promises, so wait for the row count and that text to agree.
+      // Everything the expected page should look like. No quiet period can
+      // add to this, so take it and move on.
+      const onExpectedPage =
+        !expect ||
+        expect.page == null ||
+        snap.page == null ||
+        snap.page === expect.page;
+      if (
+        expect &&
+        expect.page != null &&
+        snap.page === expect.page &&
+        !snap.processing &&
+        !snap.empty &&
+        snap.expectRows !== null &&
+        snap.rows === snap.expectRows &&
+        (expect.notSignature == null || tableSignature() !== expect.notSignature)
+      ) {
+        return true;
+      }
+
+      // Nothing to check against: the page renders once, then replaces
+      // itself when the real results land, and a short first render shows
+      // fewer rows than "Showing X to Y" promises. Wait for the row count
+      // and that text to agree, then for the table to hold still.
       const ready =
         !!snap.tableId &&
         !snap.processing &&
+        onExpectedPage &&
         (snap.rows > 0 || snap.empty) &&
         (snap.empty || snap.expectRows === null || snap.rows >= snap.expectRows);
 
@@ -484,7 +528,7 @@
       } else if (Date.now() - stableSince >= needed) {
         return snap.rows > 0;
       }
-      await sleep(200);
+      await sleep(POLL_MS);
     }
 
     console.warn(`${BM} Table never settled. Last state:`, last);
@@ -604,7 +648,7 @@
       fire(box, "change");
     }
 
-    await redrawAfter(() => search.click(), "the date search");
+    return await redrawAfter(() => search.click(), "the date search");
   }
 
   function paginateButtons(table) {
@@ -627,15 +671,20 @@
       : Math.max(...values.filter((v) => !isNaN(v)));
     if (!isFinite(best) || select.value === String(best)) return;
 
-    await redrawAfter(() => {
-      select.value = String(best);
-      fire(select, "change");
-    }, "changing the page size");
+    await redrawAfter(
+      () => {
+        select.value = String(best);
+        fire(select, "change");
+      },
+      "changing the page size",
+      { page: 1 }
+    );
   }
 
   /** Read every encounter row across all pages. */
-  async function collectRows() {
-    const hasRows = await waitForContent();
+  async function collectRows(knownHasRows) {
+    const hasRows =
+      knownHasRows === undefined ? await waitForContent() : knownHasRows;
 
     // Only a speed-up; walking the pages below still covers everything.
     try {
@@ -676,7 +725,11 @@
 
       const next = pager && pager.querySelector(".paginate_button.next");
       if (!next || next.classList.contains("disabled")) break;
-      await redrawAfter(() => next.click(), "moving to the next page");
+      await redrawAfter(
+        () => next.click(),
+        "moving to the next page",
+        state && state.current ? { page: state.current + 1 } : null
+      );
 
       // The pager's "current" button has to move, or we'd re-read one page
       // until the loop runs out and call that the whole list.
@@ -823,8 +876,8 @@
     startTableWatch("table");
     let rows;
     try {
-      await applyFilters();
-      rows = await collectRows();
+      const hasRows = await applyFilters();
+      rows = await collectRows(hasRows);
     } finally {
       stopTableWatch();
     }
