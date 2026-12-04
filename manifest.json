@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Docvilla Buddy",
-  "version": "1.2.0",
-  "description": "Billing helpers for DocVilla: invoice downloads, merged encounter summaries, and Biller Mode for moving claim to claim",
+  "version": "1.3.0",
+  "description": "Billing helpers for DocVilla: invoice downloads, merged encounter summaries, Biller Mode for moving claim to claim, and Bulk SMS",
   "permissions": ["activeTab", "downloads", "scripting", "storage", "tabs", "webRequest"],
   "host_permissions": ["https://app.docvilla.com/*"],
   "action": {
@@ -21,7 +21,7 @@
     },
     {
       "matches": ["https://app.docvilla.com/*"],
-      "js": ["lib/jszip.min.js", "lib/pdf-lib.min.js", "content.js", "encounter-summary.js", "biller-mode.js"]
+      "js": ["lib/jszip.min.js", "lib/pdf-lib.min.js", "content.js", "encounter-summary.js", "biller-mode.js", "bulk-sms.js"]
     }
   ],
   "background": {

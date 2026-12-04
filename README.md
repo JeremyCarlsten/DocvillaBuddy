@@ -1,6 +1,6 @@
 # Docvilla Buddy
 
-A Chrome extension with three tools for DocVilla. The popup is page-aware and
+A Chrome extension with four tools for DocVilla. The popup is page-aware and
 shows the tool that applies to the page you're on.
 
 ## Tools
@@ -27,6 +27,31 @@ the manual "check 5, generate, save, repeat, then merge in Adobe" workflow.
 - Fails loud: if any batch can't be fetched as a valid PDF, no file is created
   so an incomplete record is never produced silently
 - The Documents page is out of scope; append those manually if needed
+
+### Bulk SMS (patients table page)
+
+DocVilla sends one SMS at a time from a patient's profile. Bulk SMS sends the
+same message to many patients from the Patients table.
+
+- Open it from the popup on the patients table; a panel appears bottom-left and
+  a checkbox is added to each row. Selections are kept by patient, so you can
+  page and search between ticks.
+- Write one message; `{firstName}` and `{lastName}` are filled per patient.
+  The panel counts characters and SMS segments.
+- **Review recipients** reads each selected patient's profile in the
+  background (name, Mobile, and the "agreed to receive system notifications"
+  checkbox) and sorts them before anything is sent:
+  - ✅ will send: opted in, 10-digit mobile
+  - ⛔ not opted in: checkbox unchecked, or not found on the profile
+  - ⛔ no mobile / invalid mobile (Home Phone is never used)
+  - ⛔ duplicate number: one text per number; the first patient gets it
+- **Send N messages** posts one message about every 1.5 seconds to
+  `Sms/sendSMSToPatientPhone`. DocVilla files each message in the patient's
+  SMS history by phone number. Stop at any time.
+- Success is DocVilla's `scode: 0` (its message id is kept). `scode: 7` means
+  the login expired, and sending stops.
+- **Download log (CSV)** records every selected patient with status, reason,
+  time and DocVilla's message id.
 
 ### Biller Mode (any DocVilla page)
 
