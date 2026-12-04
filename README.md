@@ -36,6 +36,11 @@ same message to many patients from the Patients table.
 - Open it from the popup on the patients table; a panel appears bottom-left and
   a checkbox is added to each row. Selections are kept by patient, so you can
   page and search between ticks.
+- **All active patients (N)** selects every patient whose status is Active
+  (not Lead, Archived or Deceased), including ones not on the current table
+  page. The list comes from DocVilla's `Patient/searchInternalPatients`. You can
+  still untick individual rows afterwards. Ticking it asks for confirmation
+  first, with the patient count and a rough cost.
 - Write one message; `{firstName}` and `{lastName}` are filled per patient.
   The panel counts characters and SMS segments.
 - **Review recipients** reads each selected patient's profile in the
@@ -45,6 +50,10 @@ same message to many patients from the Patients table.
   - ⛔ not opted in: checkbox unchecked, or not found on the profile
   - ⛔ no mobile / invalid mobile (Home Phone is never used)
   - ⛔ duplicate number: one text per number; the first patient gets it
+- The review screen shows the estimated cost, figured at $0.0136 per SMS
+  segment (`COST_PER_SEGMENT` in `bulk-sms.js`). Replies are billed too but
+  aren't included.
+- Sends over 25 messages ask for one more confirmation with the cost.
 - **Send N messages** posts one message about every 1.5 seconds to
   `Sms/sendSMSToPatientPhone`. DocVilla files each message in the patient's
   SMS history by phone number. Stop at any time.

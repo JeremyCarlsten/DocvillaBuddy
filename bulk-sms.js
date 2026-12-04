@@ -4,8 +4,11 @@
  * DocVilla only sends one SMS at a time from a patient's profile. This adds a
  * floating panel to the Patients table:
  *
- *   1. Select   – a checkbox on each row of #patientsSearchTable. Selections
- *                 survive paging and searching (they're kept by patient GUID).
+ *   1. Select   – a checkbox on each row of #patientsSearchTable, and an
+ *                 "All active patients" box that pulls the full list from
+ *                 Patient/searchInternalPatients (status 1 = Active, as in
+ *                 the Patients page's status dropdown). Selections survive
+ *                 paging and searching (they're kept by patient GUID).
  *   2. Compose  – one message, with {firstName} / {lastName} placeholders.
  *   3. Review   – each selected patient's profile page is fetched in the
  *                 background and read for first/last name, mobile and the
@@ -33,8 +36,14 @@
   const ORIGIN = "https://app.docvilla.com";
   const PROFILE_URL = `${ORIGIN}/Dashboard/Doctors/Patient/PatientProfile/`;
   const SEND_URL = `${ORIGIN}/Dashboard/Doctors/Sms/sendSMSToPatientPhone`;
+  const LIST_URL = `${ORIGIN}/Dashboard/Doctors/Patient/searchInternalPatients`;
+  const STATUS_ACTIVE = 1;
 
   const SEND_GAP_MS = 1500; // pause between messages
+  // DocVilla bills per SMS segment, sent or received.
+  const COST_PER_SEGMENT = 0.0136;
+  // Sends bigger than this get a second "are you sure" with the cost.
+  const CONFIRM_SEND_OVER = 25;
   const LOOKUP_CONCURRENCY = 3;
   const SCODE_OK = 0;
   const SCODE_LOGGED_OUT = 7;
@@ -54,6 +63,9 @@
   let progress = { done: 0, total: 0 };
   let stopRequested = false;
   let notice = null; // { text, kind: "info" | "error" | "done" }
+  // All active patients: null until loaded, then [{ guid, name }].
+  let activePatients = null;
+  let activeState = "idle"; // idle | loading | ready | error
   let ui = null;
 
   // ---------------------------------------------------------------------------
@@ -178,6 +190,73 @@
     constructor() {
       super("Your DocVilla login expired. Sign in again, then start over.");
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // All active patients
+  // ---------------------------------------------------------------------------
+
+  /** Every patient DocVilla has, as the Patients page loads them. */
+  async function fetchAllPatients() {
+    const res = await fetch(LIST_URL, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "X-Requested-With": "XMLHttpRequest",
+      },
+      body: new URLSearchParams({ getAllPatients: "1" }),
+    });
+    if (res.redirected && isLoginUrl(res.url)) throw new LoggedOutError();
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    let json;
+    try {
+      json = await res.json();
+    } catch {
+      throw new Error("DocVilla's patient list wasn't JSON");
+    }
+    if (json && json.scode === SCODE_LOGGED_OUT) throw new LoggedOutError();
+    const list = Array.isArray(json)
+      ? json
+      : Array.isArray(json?.data)
+        ? json.data
+        : Object.values(json || {}).find(Array.isArray);
+    if (!list) throw new Error("Couldn't find the patient list in DocVilla's answer");
+    return list;
+  }
+
+  async function loadActivePatients() {
+    if (activeState === "loading" || activeState === "ready") return;
+    activeState = "loading";
+    render();
+    try {
+      const all = await fetchAllPatients();
+      activePatients = all
+        .filter((p) => p && p.status === STATUS_ACTIVE && GUID_RE.test(p.id || ""))
+        .map((p) => ({
+          guid: p.id,
+          name: `${p.details?.firstName || ""} ${p.details?.lastName || ""}`.trim(),
+        }));
+      activeState = "ready";
+    } catch (err) {
+      console.warn(`${LOG} couldn't load active patients`, err);
+      activeState = "error";
+      setNotice(`Couldn't load active patients: ${err.message}`, "error");
+    }
+    render();
+  }
+
+  function selectAllActive(on) {
+    if (!activePatients) return;
+    for (const p of activePatients) {
+      if (on) {
+        if (!selected.has(p.guid)) selected.set(p.guid, p.name);
+      } else {
+        selected.delete(p.guid);
+      }
+    }
+    decorateRows();
+    render();
   }
 
   // ---------------------------------------------------------------------------
@@ -356,6 +435,22 @@
     }
   }
 
+  /** What sending `list` will cost and how long it will take. */
+  function estimate(list) {
+    const counts = list.map((r) => smsSegments(r.text).segments);
+    const segments = counts.reduce((a, b) => a + b, 0);
+    return {
+      messages: list.length,
+      segments,
+      cost: segments * COST_PER_SEGMENT,
+      minutes: Math.ceil((list.length * SEND_GAP_MS) / 60000),
+    };
+  }
+
+  function money(n) {
+    return `$${n.toFixed(2)}`;
+  }
+
   function wait(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -390,6 +485,17 @@
   }
 
   async function startSending() {
+    const queue = recipients.filter((r) => r.status === "send");
+    if (queue.length > CONFIRM_SEND_OVER) {
+      const est = estimate(queue);
+      const ok = window.confirm(
+        `Send ${est.messages} text messages now?\n\n` +
+          `Estimated cost: ${money(est.cost)}. Replies cost extra.\n` +
+          `Takes about ${est.minutes} minute${est.minutes === 1 ? "" : "s"}; keep this tab open.\n\n` +
+          `This can't be undone once messages go out.`
+      );
+      if (!ok) return;
+    }
     step = "sending";
     stopRequested = false;
     setNotice(null);
@@ -531,6 +637,8 @@
       .item .why { font-size: 11px; color: #777; text-align: right; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .counts { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; }
       .rule { font-size: 11px; color: #777; }
+      .cost { font-size: 12px; background: #fff8e1; border: 1px solid #ffe08a; border-radius: 6px; padding: 4px 8px; }
+      .allActive { background: #f1f8fb; border: 1px solid #d3e9f0; border-radius: 6px; padding: 6px 8px; cursor: pointer; }
       [hidden] { display: none !important; }
     </style>
     <div class="panel">
@@ -548,7 +656,12 @@
               <button class="link" data-act="clearAll">Clear all</button>
             </span>
           </div>
-          <div class="hint">Tick patients in the table. Selections stay when you page or search.</div>
+          <label class="row allActive">
+            <input type="checkbox" data-el="allActive">
+            <span>All active patients <span class="hint" data-el="activeCount"></span></span>
+            <button class="link" data-el="activeRetry" data-act="activeRetry" hidden>Retry</button>
+          </label>
+          <div class="hint">Or tick patients in the table. Selections stay when you page or search.</div>
           <div class="hint warn" data-el="noTable" hidden>Open the Patients page to pick recipients.</div>
           <textarea data-el="message" placeholder="Hi {firstName}, ..."></textarea>
           <div class="row spread">
@@ -566,6 +679,7 @@
 
         <section data-el="review" hidden>
           <div class="counts" data-el="counts"></div>
+          <div class="cost" data-el="cost"></div>
           <div class="rule">Rule applied: only patients whose profile has "agreed to receive system notifications" checked, with a 10-digit mobile. Home Phone is never used.</div>
           <div class="hint">Preview (first recipient):</div>
           <div class="preview" data-el="preview"></div>
@@ -626,6 +740,12 @@
         case "clearPage":
           selectPage(false);
           break;
+        case "activeRetry":
+          e.preventDefault();
+          activeState = "idle";
+          setNotice(null);
+          loadActivePatients();
+          break;
         case "clearAll":
           selected.clear();
           decorateRows();
@@ -651,6 +771,25 @@
           startOver();
           break;
       }
+    });
+
+    el.allActive.addEventListener("change", () => {
+      if (el.allActive.checked && activePatients?.length) {
+        const n = activePatients.length;
+        const per = Math.max(1, smsSegments(message).segments);
+        const ok = window.confirm(
+          `Select all ${n} active patients?\n\n` +
+            `Everyone who's opted in with a mobile will get this message: up to ${n} texts.\n` +
+            `Estimated cost: up to ${money(n * per * COST_PER_SEGMENT)}. Replies cost extra.\n\n` +
+            `Nothing is sent yet: you'll see the exact list and cost on the review screen.`
+        );
+        if (!ok) {
+          el.allActive.checked = false;
+          render();
+          return;
+        }
+      }
+      selectAllActive(el.allActive.checked);
     });
 
     el.message.addEventListener("input", () => {
@@ -703,6 +842,20 @@
 
     if (step === "compose") {
       el.selCount.textContent = `${selected.size} patient${selected.size === 1 ? "" : "s"} selected`;
+      const ready = activeState === "ready";
+      const picked = ready ? activePatients.filter((p) => selected.has(p.guid)).length : 0;
+      el.allActive.disabled = !ready || !activePatients.length;
+      el.allActive.checked = ready && picked > 0 && picked === activePatients.length;
+      el.allActive.indeterminate = ready && picked > 0 && picked < activePatients.length;
+      el.activeCount.textContent =
+        activeState === "loading"
+          ? "(loading…)"
+          : activeState === "error"
+            ? "(couldn't load)"
+            : ready
+              ? `(${activePatients.length})`
+              : "";
+      el.activeRetry.hidden = activeState !== "error";
       const { len, segments, unicode } = smsSegments(message);
       el.charCount.textContent = `${len} chars · ${segments} SMS${unicode ? " (emoji/special chars)" : ""}`;
       el.charCount.classList.toggle("warn", segments > 1);
@@ -738,8 +891,9 @@
         el.counts.append(s);
       }
       el.preview.textContent = sending[0] ? sending[0].text : "(nobody to send to)";
-      const longest = Math.max(0, ...sending.map((r) => smsSegments(r.text).segments));
-      if (longest > 1) el.preview.title = `Longest message is ${longest} SMS segments`;
+      const est = estimate(sending);
+      el.cost.hidden = !sending.length;
+      el.cost.textContent = `Estimated cost: ${money(est.cost)}. Replies cost extra.`;
       renderList(el.list, [...sending, ...skipped]);
       el.sendBtn.textContent = `Send ${sending.length} message${sending.length === 1 ? "" : "s"}`;
       el.sendBtn.disabled = !sending.length;
@@ -777,6 +931,7 @@
     observeTable();
     decorateRows();
     render();
+    loadActivePatients();
   }
 
   function closePanel() {
