@@ -1,8 +1,9 @@
 /**
  * Popup script for the Docvilla Buddy extension.
  *
- * The popup is page-aware: it shows the Invoice tool on the patients table
- * page and the Encounter Summary tool on a patient's Encounters view.
+ * The popup is page-aware: it shows the Invoice tool and the Bulk SMS launcher
+ * on the patients table page and the Encounter Summary tool on a patient's
+ * Encounters view.
  */
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -16,6 +17,7 @@ document.addEventListener('DOMContentLoaded', () => {
     startDownload: document.getElementById('startDownload'),
     stopDownload: document.getElementById('stopDownload'),
     invoiceStatus: document.getElementById('invoiceStatus'),
+    openBulkSms: document.getElementById('openBulkSms'),
     // encounter
     allTime: document.getElementById('allTime'),
     startDate: document.getElementById('startDate'),
@@ -198,6 +200,19 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     );
   }
+
+  // --- Bulk SMS: the panel lives on the page (bulk-sms.js) ---
+  els.openBulkSms.addEventListener('click', () => {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      chrome.tabs.sendMessage(tabs[0].id, { action: 'openBulkSms' }, () => {
+        if (chrome.runtime.lastError) {
+          setStatus('Could not open Bulk SMS. Try refreshing the page.', true);
+          return;
+        }
+        window.close();
+      });
+    });
+  });
 
   // --- Encounter tool wiring ---
   els.allTime.addEventListener('change', () => {

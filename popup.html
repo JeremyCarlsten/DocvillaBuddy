@@ -93,6 +93,7 @@
       gap: 6px;
     }
     .hint { font-size: 12px; color: #777; }
+    .tool-divider { border-top: 1px solid #eee; }
   </style>
 </head>
 <body>
@@ -122,6 +123,11 @@
         <button id="stopDownload" style="background-color: #d32f2f; display: none;">Stop</button>
       </div>
       <div class="status" id="invoiceStatus">Ready to download invoices with balance due</div>
+      <div class="tool-divider"></div>
+      <div class="option-row" style="justify-content: space-between;">
+        <span><strong>Bulk SMS</strong> <span class="hint">— text the patients you tick</span></span>
+        <button id="openBulkSms">Open</button>
+      </div>
     </div>
 
     <!-- Encounter summary tool (patient profile / encounters page) -->
