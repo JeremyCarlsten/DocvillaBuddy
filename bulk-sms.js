@@ -65,7 +65,12 @@
   let notice = null; // { text, kind: "info" | "error" | "done" }
   // All active patients: null until loaded, then [{ guid, name }].
   let activePatients = null;
-  let activeState = "idle"; // idle | loading | ready | error
+  let allPatients = null; // every status, for CSV matching
+  let activeState = "idle"; // idle | loading | ready | error (the patient list)
+  let loadPromise = null;
+  // CSV rows that matched no DocVilla patient: [{ row, firstName, lastName, reason }]
+  let csvUnmatched = [];
+  let csvInfo = ""; // "patients.csv: 212 rows, 210 matched"
   let ui = null;
 
   // ---------------------------------------------------------------------------
@@ -225,25 +230,43 @@
     return list;
   }
 
-  async function loadActivePatients() {
-    if (activeState === "loading" || activeState === "ready") return;
+  /**
+   * Load every patient once; feeds both "All active patients" and CSV
+   * matching. Resolves when done (or failed); safe to call repeatedly.
+   */
+  function loadPatients() {
+    if (activeState === "ready") return Promise.resolve();
+    if (activeState === "loading" && loadPromise) return loadPromise;
     activeState = "loading";
     render();
-    try {
-      const all = await fetchAllPatients();
-      activePatients = all
-        .filter((p) => p && p.status === STATUS_ACTIVE && GUID_RE.test(p.id || ""))
-        .map((p) => ({
-          guid: p.id,
-          name: `${p.details?.firstName || ""} ${p.details?.lastName || ""}`.trim(),
-        }));
-      activeState = "ready";
-    } catch (err) {
-      console.warn(`${LOG} couldn't load active patients`, err);
-      activeState = "error";
-      setNotice(`Couldn't load active patients: ${err.message}`, "error");
-    }
-    render();
+    loadPromise = (async () => {
+      try {
+        const list = await fetchAllPatients();
+        allPatients = list
+          .filter((p) => p && GUID_RE.test(p.id || ""))
+          .map((p) => {
+            const first = p.details?.firstName || "";
+            const last = p.details?.lastName || "";
+            return {
+              guid: p.id,
+              name: `${first} ${last}`.trim(),
+              first,
+              last,
+              prn: p.prnValue != null ? String(p.prnValue) : "",
+              dob: p.details?.dateOfBirth ? String(p.details.dateOfBirth) : "",
+              status: p.status,
+            };
+          });
+        activePatients = allPatients.filter((p) => p.status === STATUS_ACTIVE);
+        activeState = "ready";
+      } catch (err) {
+        console.warn(`${LOG} couldn't load the patient list`, err);
+        activeState = "error";
+        setNotice(`Couldn't load the patient list: ${err.message}`, "error");
+      }
+      render();
+    })();
+    return loadPromise;
   }
 
   function selectAllActive(on) {
@@ -257,6 +280,170 @@
     }
     decorateRows();
     render();
+  }
+
+  // ---------------------------------------------------------------------------
+  // CSV upload (e.g. DocVilla's patient export, filtered in Excel)
+  // ---------------------------------------------------------------------------
+
+  /** Parse CSV/TSV text into rows of cells. Handles quotes and CRLF. */
+  function parseDelimited(text) {
+    text = text.replace(/^﻿/, "");
+    const firstLine = text.slice(0, text.search(/\r?\n|$/));
+    const delim = [",", "\t", ";"].reduce((best, d) =>
+      firstLine.split(d).length > firstLine.split(best).length ? d : best
+    );
+    const rows = [];
+    let row = [];
+    let cell = "";
+    let quoted = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (quoted) {
+        if (c === '"' && text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else if (c === '"') {
+          quoted = false;
+        } else {
+          cell += c;
+        }
+      } else if (c === '"' && cell === "") {
+        quoted = true;
+      } else if (c === delim) {
+        row.push(cell);
+        cell = "";
+      } else if (c === "\n" || c === "\r") {
+        if (c === "\r" && text[i + 1] === "\n") i++;
+        row.push(cell);
+        rows.push(row);
+        row = [];
+        cell = "";
+      } else {
+        cell += c;
+      }
+    }
+    if (cell !== "" || row.length) {
+      row.push(cell);
+      rows.push(row);
+    }
+    return rows.filter((r) => r.some((c) => c.trim() !== ""));
+  }
+
+  /** "Birth Date" -> "birthdate", "PRN" -> "prn". */
+  function headerKey(h) {
+    return String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  }
+
+  /** "05/04/1989", "5/4/1989" or "1989-05-04" -> "19890504" (DocVilla's form). */
+  function dobKey(raw) {
+    const s = String(raw || "").trim();
+    let m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (m) return `${m[3]}${m[1].padStart(2, "0")}${m[2].padStart(2, "0")}`;
+    m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) return `${m[1]}${m[2].padStart(2, "0")}${m[3].padStart(2, "0")}`;
+    return "";
+  }
+
+  function nameKey(first, last) {
+    return `${first}|${last}`.toLowerCase().replace(/[^a-z|]/g, "");
+  }
+
+  /**
+   * Match CSV rows to DocVilla patients: by PRN (exact), else by first name +
+   * last name + birth date when that picks out exactly one patient.
+   */
+  function matchCsv(rows) {
+    const header = rows[0].map(headerKey);
+    const col = (...names) => header.findIndex((h) => names.includes(h));
+    const cPrn = col("prn", "acct", "acctno", "account", "accountnumber");
+    const cFirst = col("firstname", "first");
+    const cLast = col("lastname", "last");
+    const cDob = col("birthdate", "dateofbirth", "dob");
+    if (cPrn < 0 && (cFirst < 0 || cLast < 0 || cDob < 0)) {
+      throw new Error(
+        "The CSV needs a PRN column, or First Name, Last Name and Birth Date columns."
+      );
+    }
+
+    const byPrn = new Map(allPatients.map((p) => [p.prn, p]));
+    const byNameDob = new Map();
+    for (const p of allPatients) {
+      const k = `${nameKey(p.first, p.last)}|${p.dob}`;
+      byNameDob.set(k, byNameDob.has(k) ? null : p); // null = ambiguous
+    }
+
+    const matched = new Map(); // guid -> patient (dedupes repeated rows)
+    const unmatched = [];
+    rows.slice(1).forEach((cells, i) => {
+      const get = (c) => (c >= 0 ? (cells[c] || "").trim() : "");
+      const rowNo = i + 2; // 1-based, after the header
+      const firstName = get(cFirst);
+      const lastName = get(cLast);
+      const prn = get(cPrn).replace(/\D/g, "");
+      let p = prn ? byPrn.get(prn) : null;
+      let reason = prn ? `PRN ${prn} not found` : "";
+      if (!p && firstName && lastName && dobKey(get(cDob))) {
+        const hit = byNameDob.get(
+          `${nameKey(firstName, lastName)}|${dobKey(get(cDob))}`
+        );
+        if (hit) p = hit;
+        else reason = hit === null ? "More than one patient with that name and birth date" : reason || "No patient with that name and birth date";
+      }
+      if (p) matched.set(p.guid, p);
+      else unmatched.push({ row: rowNo, firstName, lastName, reason: reason || "No PRN, name or birth date" });
+    });
+    return { matched: [...matched.values()], unmatched, rows: rows.length - 1 };
+  }
+
+  async function loadCsvFile(file) {
+    if (!file) return;
+    loadRowsText(await file.text(), file.name);
+  }
+
+  /**
+   * Select the patients in pasted spreadsheet rows or a CSV file's text.
+   * `source` names it in messages ("Pasted rows", "patients.csv").
+   * Returns true if the selection was replaced.
+   */
+  async function loadRowsText(text, source) {
+    let replaced = false;
+    try {
+      const rows = parseDelimited(text);
+      if (rows.length < 2) {
+        throw new Error("Include the header row and at least one patient row.");
+      }
+      await loadPatients();
+      if (activeState !== "ready") return false; // loadPatients already showed why
+      const result = matchCsv(rows);
+      if (
+        selected.size &&
+        !window.confirm(
+          `Replace the ${selected.size} patient${selected.size === 1 ? "" : "s"} already selected with the ${result.matched.length} from ${source.toLowerCase() === "pasted rows" ? "the pasted rows" : source}?`
+        )
+      ) {
+        return false;
+      }
+      selected.clear();
+      for (const p of result.matched) selected.set(p.guid, p.name);
+      csvUnmatched = result.unmatched;
+      csvInfo =
+        `${source}: ${result.rows} row${result.rows === 1 ? "" : "s"}, ` +
+        `${result.matched.length} matched` +
+        (result.unmatched.length ? `, ${result.unmatched.length} not found` : "");
+      setNotice(null);
+      decorateRows();
+      replaced = true;
+    } catch (err) {
+      setNotice(`Couldn't read ${source}: ${err.message}`, "error");
+    }
+    render();
+    return replaced;
+  }
+
+  function clearCsv() {
+    csvUnmatched = [];
+    csvInfo = "";
   }
 
   // ---------------------------------------------------------------------------
@@ -474,6 +661,17 @@
         setNotice("Lookup stopped. Nothing was sent.", "info");
       } else {
         for (const r of recipients) r.text = fillTemplate(message, r);
+        // CSV rows we couldn't tie to a patient are listed, never texted.
+        for (const u of csvUnmatched) {
+          recipients.push({
+            guid: "",
+            tableName: `Row ${u.row}`,
+            firstName: u.firstName,
+            lastName: u.lastName,
+            status: "skip",
+            reason: `Not in DocVilla (row ${u.row}): ${u.reason}`,
+          });
+        }
         step = "review";
       }
     } catch (err) {
@@ -535,6 +733,7 @@
 
   function startOver() {
     selected.clear();
+    clearCsv();
     message = "";
     if (ui) ui.el.message.value = "";
     backToCompose();
@@ -639,6 +838,8 @@
       .rule { font-size: 11px; color: #777; }
       .cost { font-size: 12px; background: #fff8e1; border: 1px solid #ffe08a; border-radius: 6px; padding: 4px 8px; }
       .allActive { background: #f1f8fb; border: 1px solid #d3e9f0; border-radius: 6px; padding: 6px 8px; cursor: pointer; }
+      .csvInfo { color: #2e7d32; }
+      textarea.paste { min-height: 0; resize: none; font-size: 12px; border-style: dashed; background: #fafcfd; }
       [hidden] { display: none !important; }
     </style>
     <div class="panel">
@@ -661,6 +862,14 @@
             <span>All active patients <span class="hint" data-el="activeCount"></span></span>
             <button class="link" data-el="activeRetry" data-act="activeRetry" hidden>Retry</button>
           </label>
+          <textarea class="paste" data-el="paste" rows="2"
+            placeholder="Paste rows from a spreadsheet here (Ctrl+V), header row included"></textarea>
+          <div class="row spread">
+            <span class="hint">Matched by PRN, or First Name + Last Name + Birth Date</span>
+            <button class="link" data-act="csv">or load a CSV file</button>
+            <input type="file" accept=".csv,.tsv,.txt,text/csv" data-el="csvFile" hidden>
+          </div>
+          <div class="hint csvInfo" data-el="csvInfo" hidden></div>
           <div class="hint">Or tick patients in the table. Selections stay when you page or search.</div>
           <div class="hint warn" data-el="noTable" hidden>Open the Patients page to pick recipients.</div>
           <textarea data-el="message" placeholder="Hi {firstName}, ..."></textarea>
@@ -744,10 +953,15 @@
           e.preventDefault();
           activeState = "idle";
           setNotice(null);
-          loadActivePatients();
+          loadPatients();
+          break;
+        case "csv":
+          el.csvFile.value = "";
+          el.csvFile.click();
           break;
         case "clearAll":
           selected.clear();
+          clearCsv();
           decorateRows();
           render();
           break;
@@ -772,6 +986,20 @@
           break;
       }
     });
+
+    el.csvFile.addEventListener("change", () => loadCsvFile(el.csvFile.files[0]));
+
+    // Copying from Google Sheets / Excel puts tab-separated rows on the
+    // clipboard (only the rows a filter leaves visible).
+    el.paste.addEventListener("paste", (e) => {
+      e.preventDefault();
+      const text = e.clipboardData?.getData("text/plain") || "";
+      el.paste.value = "";
+      el.paste.blur();
+      loadRowsText(text, "Pasted rows");
+    });
+    // It's a drop target, not a text box: typing does nothing.
+    el.paste.addEventListener("input", () => (el.paste.value = ""));
 
     el.allActive.addEventListener("change", () => {
       if (el.allActive.checked && activePatients?.length) {
@@ -856,6 +1084,8 @@
               ? `(${activePatients.length})`
               : "";
       el.activeRetry.hidden = activeState !== "error";
+      el.csvInfo.hidden = !csvInfo;
+      el.csvInfo.textContent = csvInfo;
       const { len, segments, unicode } = smsSegments(message);
       el.charCount.textContent = `${len} chars · ${segments} SMS${unicode ? " (emoji/special chars)" : ""}`;
       el.charCount.classList.toggle("warn", segments > 1);
@@ -881,7 +1111,9 @@
             ? "Invalid mobile"
             : r.reason.startsWith("Couldn't read")
               ? "Couldn't read profile"
-              : r.reason;
+              : r.reason.startsWith("Not in DocVilla")
+                ? "CSV rows not found"
+                : r.reason;
         tally.set(key, (tally.get(key) || 0) + 1);
       }
       const parts = [`✅ ${sending.length} will send`, ...[...tally].map(([k, n]) => `⛔ ${n} ${k.toLowerCase()}`)];
@@ -931,7 +1163,7 @@
     observeTable();
     decorateRows();
     render();
-    loadActivePatients();
+    loadPatients();
   }
 
   function closePanel() {

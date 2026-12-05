@@ -41,6 +41,23 @@ same message to many patients from the Patients table.
   page. The list comes from DocVilla's `Patient/searchInternalPatients`. You can
   still untick individual rows afterwards. Ticking it asks for confirmation
   first, with the patient count and a rough cost.
+- **Paste rows** selects patients from a spreadsheet, for one-off groups like
+  "everyone without a follow-up appointment". Export patients from DocVilla,
+  open the file in Google Sheets or Excel, filter it, select all (Ctrl+A) and
+  copy (Ctrl+C), then paste (Ctrl+V) into the paste box in the panel. Include
+  the header row. "or load a CSV file" reads a saved .csv instead.
+  - Rows are matched by **PRN**. A row without a PRN is matched by First
+    Name + Last Name + Birth Date, but only if that picks out exactly one
+    patient.
+  - Loading replaces the current selection (it asks first if anything is
+    selected).
+  - Rows that match nobody are listed on the review screen and in the log as
+    "Not in DocVilla (row N)", and never texted. N counts the header as row
+    1 of what was pasted, not the spreadsheet's own row number.
+  - Mobile and opt-in still come from each patient's profile, not the file, so
+    an old export can't text a changed number or an opted-out patient.
+  - Check the "N rows, N matched" line: it should equal the number of rows
+    your filter shows.
 - Write one message; `{firstName}` and `{lastName}` are filled per patient.
   The panel counts characters and SMS segments.
 - **Review recipients** reads each selected patient's profile in the
