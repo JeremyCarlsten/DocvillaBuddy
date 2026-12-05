@@ -41,7 +41,7 @@ from the popup; a floating panel appears on every DocVilla page.
 - Eligible = a "Signed Off" status badge and none of these progress badges:
   Billed, Pt Declined Phone, Pt Declined Text, Pt Declined Email,
   Pt Not Reachable, LWBS Unbilled, Office Cancelled, No Show,
-  Late Cancellation.
+  Late Cancellation, Payment Complete.
 - **Skip** puts the current encounter on a skip list (cleared when Biller Mode
   is turned off, or with "Clear skips").
 - **Show billable only** (Encounters page) hides ineligible rows.

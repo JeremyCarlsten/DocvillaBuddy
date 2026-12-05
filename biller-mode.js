@@ -44,6 +44,7 @@
     "office cancelled",
     "no show",
     "late cancellation",
+    "payment complete",
   ];
 
   const STEP_TIMEOUT_MS = 15000;
